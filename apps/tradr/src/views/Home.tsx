@@ -5,6 +5,7 @@ import { ReceivedCard } from "../components/ReceivedCard.js";
 import {
 	type ActiveSendInfo,
 	SendCard,
+	type SendError,
 	type StagedFile,
 } from "../components/SendCard.js";
 import { SignInCard } from "../components/SignInCard.js";
@@ -32,7 +33,7 @@ export interface HomeProps {
 	isSending: boolean;
 	activeSend: ActiveSendInfo | null;
 	progress: TransferProgressPayload | null;
-	sendError: string | null;
+	sendError: SendError | null;
 	peerSendStates: Record<string, PeerSendStatus>;
 	receivedRows: ReceivedRow[];
 	receivedError: string | null;

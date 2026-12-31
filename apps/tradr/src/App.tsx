@@ -6,7 +6,11 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PeerSendStatus } from "./components/DeviceTile.js";
 import { Header } from "./components/Header.js";
-import type { ActiveSendInfo, StagedFile } from "./components/SendCard.js";
+import type {
+	ActiveSendInfo,
+	SendError,
+	StagedFile,
+} from "./components/SendCard.js";
 import { LanguageProvider, useMessages } from "./i18n/language.js";
 import { signedInNow } from "./signInState.js";
 import { subscribe } from "./subscribe.js";
@@ -114,7 +118,7 @@ function Shell() {
 	const [peerSendStates, setPeerSendStates] = useState<
 		Record<string, PeerSendStatus>
 	>({});
-	const [sendError, setSendError] = useState<string | null>(null);
+	const [sendError, setSendError] = useState<SendError | null>(null);
 	const [progress, setProgress] = useState<TransferProgressPayload | null>(
 		null,
 	);
@@ -532,9 +536,7 @@ function Shell() {
 					if (intent.files && intent.files.length > 0) {
 						const { staged, refused } = payloadsToStagedFiles(intent.files);
 						if (refused.length > 0) {
-							setSendError(
-								messagesRef.current.common.unreadableFiles(refused.join(", ")),
-							);
+							setSendError({ unreadable: refused });
 						} else {
 							setSendError(null);
 						}
@@ -685,7 +687,7 @@ function Shell() {
 			} else if (picked.length > 0) {
 				const { staged, refused } = payloadsToStagedFiles(picked);
 				if (refused.length > 0) {
-					setSendError(m.common.unreadableFiles(refused.join(", ")));
+					setSendError({ unreadable: refused });
 				} else {
 					setSendError(null);
 				}

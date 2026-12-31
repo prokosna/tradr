@@ -13,7 +13,7 @@ export const KNOWN_ANSWERS: Record<string, string> = {
 		"Tradr からプログラムは起動しません。実行するには「フォルダで表示」を使ってください。",
 	"No Brokr is connected.": "Brokr に接続していません。",
 	"This is not a Brokr link. A Brokr link starts with tradr://brokr?":
-		"Brokr リンクではありません。「tradr:」で始まるリンクを貼り付けてください。",
+		"Brokr リンクではありません。接続済みのデバイスの「リンクを表示」からコピーしたものを貼り付けてください。",
 	"The link has no Brokr address.":
 		"このリンクには Brokr のアドレスがありません。",
 	"The link has no join token.": "このリンクには参加トークンがありません。",

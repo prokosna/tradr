@@ -15,7 +15,7 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 	const [joinToken, setJoinToken] = useState("");
 	const [shownLink, setShownLink] = useState<string | null>(null);
 	const [copyState, setCopyState] = useState<"idle" | "copied">("idle");
-	const [copyError, setCopyError] = useState<string | null>(null);
+	const [copyFailed, setCopyFailed] = useState(false);
 	const [actionError, setActionError] = useState<string | null>(null);
 	const [isBusy, setIsBusy] = useState(false);
 	const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -86,7 +86,7 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 		if (shownLink !== null) {
 			setShownLink(null);
 			setCopyState("idle");
-			setCopyError(null);
+			setCopyFailed(false);
 			if (copyTimerRef.current) {
 				clearTimeout(copyTimerRef.current);
 			}
@@ -98,7 +98,7 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 			const fetched = await invoke<string>("plugin:tradr|brokr_link");
 			setShownLink(fetched);
 			setCopyState("idle");
-			setCopyError(null);
+			setCopyFailed(false);
 		} catch (e) {
 			setActionError(String(e));
 			setShownLink(null);
@@ -109,9 +109,9 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 
 	const handleCopyLink = () => {
 		if (!shownLink) return;
-		setCopyError(null);
+		setCopyFailed(false);
 		if (!navigator.clipboard?.writeText) {
-			setCopyError(m.brokr.copyFailed);
+			setCopyFailed(true);
 			return;
 		}
 		try {
@@ -127,10 +127,10 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 					}, 2000);
 				})
 				.catch(() => {
-					setCopyError(m.brokr.copyFailed);
+					setCopyFailed(true);
 				});
 		} catch {
-			setCopyError(m.brokr.copyFailed);
+			setCopyFailed(true);
 		}
 	};
 
@@ -166,7 +166,7 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 			onStatusChange?.(updated);
 			setShownLink(null);
 			setCopyState("idle");
-			setCopyError(null);
+			setCopyFailed(false);
 			if (copyTimerRef.current) {
 				clearTimeout(copyTimerRef.current);
 			}
@@ -287,7 +287,7 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 									{copyState === "copied" ? m.common.copied : m.brokr.copy}
 								</button>
 							</div>
-							{copyError && <p className="error-text">{copyError}</p>}
+							{copyFailed && <p className="error-text">{m.brokr.copyFailed}</p>}
 							<p className="small muted">{m.brokr.linkWarning}</p>
 						</div>
 					)}

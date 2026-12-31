@@ -12,6 +12,7 @@ type StaticPeerActionState =
 	| { status: "idle" }
 	| { status: "adding" }
 	| { status: "removing"; id: string }
+	| { status: "no_address" }
 	| { status: "error"; message: string };
 
 export function StaticPeers() {
@@ -39,10 +40,7 @@ export function StaticPeers() {
 			.map((endpoint) => endpoint.trim())
 			.filter((endpoint) => endpoint.length > 0);
 		if (endpoints.length === 0) {
-			setAction({
-				status: "error",
-				message: m.staticPeers.enterAddress,
-			});
+			setAction({ status: "no_address" });
 			return;
 		}
 		const label = name.trim();
@@ -112,8 +110,11 @@ export function StaticPeers() {
 				</button>
 			</div>
 
+			{action.status === "no_address" && (
+				<p className="error-text">{m.staticPeers.enterAddress}</p>
+			)}
 			{action.status === "error" && (
-				<p className="error-text">{action.message}</p>
+				<p className="error-text">{m.errors.alone(action.message)}</p>
 			)}
 
 			{list.status === "loading" && (

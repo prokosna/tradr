@@ -14,12 +14,15 @@ export interface ActiveSendInfo {
 	files: StagedFile[];
 }
 
+/** What a command answered, or the files that could not be read. */
+export type SendError = string | { unreadable: string[] };
+
 export interface SendCardProps {
 	files: StagedFile[];
 	isSending: boolean;
 	activeSend: ActiveSendInfo | null;
 	progress: TransferProgressPayload | null;
-	error: string | null;
+	error: SendError | null;
 	onSelectFiles: () => void;
 	onClear: () => void;
 }
@@ -131,7 +134,11 @@ export function SendCard({
 			{error && (
 				<div className="stack">
 					<p className="error-text">{m.send.failed}</p>
-					<p className="small muted">{m.errors.detail(error)}</p>
+					<p className="small muted">
+						{typeof error === "string"
+							? m.errors.detail(error)
+							: m.common.unreadableFiles(error.unreadable.join(", "))}
+					</p>
 				</div>
 			)}
 		</section>
