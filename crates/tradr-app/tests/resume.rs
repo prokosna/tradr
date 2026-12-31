@@ -731,9 +731,11 @@ async fn arrivals_across(death: Death) {
         None,
         Some(&on_arrival),
     );
+    // Outlives the retry, because dropping a silent link would close what it holds open.
+    let links = [Link::dying_after(cut, death), Link::healthy()];
     let sending = async {
-        for link in [Link::dying_after(cut, death), Link::healthy()] {
-            let (near, far) = pair.connect(&link);
+        for link in &links {
+            let (near, far) = pair.connect(link);
             channels.send(Box::new(far)).await.expect("listening");
             let (sent, _) = pair.send(near, &files).await;
             assert_eq!(sent.is_ok(), link.allowance == u64::MAX);
