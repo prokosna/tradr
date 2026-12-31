@@ -47,23 +47,38 @@ pub const DENY_PATTERNS: &[&[PatternPart]] = &[
     &[PatternPart::Glob("id_ecdsa", "")],
 ];
 
-fn part_matches(part: &PatternPart, component: &str) -> bool {
+// Unicode's Default_Ignorable_Code_Point, which a casefolding ext4 or f2fs drops from names.
+fn is_ignorable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+            | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}' | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
+// Case-insensitive filesystems open `.ssh` under spellings ASCII case folding does not join.
+fn fold(component: &str) -> String {
+    component
+        .chars()
+        .filter(|c| !is_ignorable(*c))
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn part_matches(part: &PatternPart, folded: &str) -> bool {
     match part {
-        PatternPart::Exact(pattern) => component.eq_ignore_ascii_case(pattern),
-        PatternPart::Glob(prefix, suffix) => {
-            let bytes = component.as_bytes();
-            if bytes.len() < prefix.len() + suffix.len() {
-                return false;
-            }
-            let head = &bytes[..prefix.len()];
-            let tail = &bytes[bytes.len() - suffix.len()..];
-            head.eq_ignore_ascii_case(prefix.as_bytes())
-                && tail.eq_ignore_ascii_case(suffix.as_bytes())
-        }
+        PatternPart::Exact(pattern) => folded == *pattern,
+        PatternPart::Glob(prefix, suffix) => folded
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.ends_with(suffix)),
     }
 }
 
-fn pattern_matches_run(pattern: &[PatternPart], components: &[&str]) -> bool {
+fn pattern_matches_run(pattern: &[PatternPart], components: &[String]) -> bool {
     if components.len() < pattern.len() {
         return false;
     }
@@ -77,9 +92,10 @@ fn pattern_matches_run(pattern: &[PatternPart], components: &[&str]) -> bool {
 
 /// Checks whether a component slice matches any pattern in the default deny list.
 pub fn is_denied(components: &[&str]) -> bool {
+    let folded: Vec<String> = components.iter().map(|c| fold(c)).collect();
     DENY_PATTERNS
         .iter()
-        .any(|pattern| pattern_matches_run(pattern, components))
+        .any(|pattern| pattern_matches_run(pattern, &folded))
 }
 
 /// Checks whether components represent a partial transfer staging path.
@@ -91,10 +107,11 @@ pub fn is_partial_staging(components: &[&str]) -> bool {
 /// Checks whether a component slice is denied for write operations.
 pub fn is_denied_for_write(components: &[&str]) -> bool {
     if is_partial_staging(components) {
+        let folded: Vec<String> = components.iter().map(|c| fold(c)).collect();
         DENY_PATTERNS
             .iter()
             .filter(|p| !matches!(p.first(), Some(PatternPart::Exact(name)) if *name == ".tradr-partial"))
-            .any(|pattern| pattern_matches_run(pattern, components))
+            .any(|pattern| pattern_matches_run(pattern, &folded))
     } else {
         is_denied(components)
     }

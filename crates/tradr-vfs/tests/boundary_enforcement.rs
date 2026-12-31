@@ -212,3 +212,25 @@ async fn open_write_does_not_truncate_existing_partial_file() {
         &[1, 2, 3, 4, 5, 6, 7, 8]
     );
 }
+
+// Opening a FIFO for reading waits for a writer, so the refusal must not come after a plain open.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn opening_a_fifo_is_refused_without_waiting_for_a_writer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let parent = std::fs::File::open(dir.path()).expect("open dir");
+    rustix::fs::mknodat(
+        &parent,
+        "pipe",
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )
+    .expect("mkfifo");
+    let vfs = NativeVfs::new();
+    let root = RootId::new(1);
+    vfs.register_root(root, dir.path().to_path_buf(), false)
+        .expect("register root");
+    let refused = vfs.open_read(root, &RelPath::new("pipe").unwrap()).await;
+    assert_eq!(refused.unwrap_err(), VfsError::UnsupportedEntry);
+}

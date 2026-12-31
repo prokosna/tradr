@@ -218,7 +218,13 @@ fn open_read_sync(root: &RootEntry, at: &RelPath) -> Result<std::fs::File, VfsEr
         return Err(VfsError::WrongKind);
     }
     let root_fd = open_root_dir(root)?;
-    let fd = resolve_and_open_entry(&root_fd, at, OFlags::RDONLY, Mode::empty())?;
+    // Opening a FIFO without NONBLOCK waits for a writer, before its kind can be checked.
+    let fd = resolve_and_open_entry(
+        &root_fd,
+        at,
+        OFlags::RDONLY | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?;
     let stat = rustix::fs::fstat(&fd).map_err(map_rustix_err)?;
     let kind = check_stat_kind(&stat)?;
     if kind != EntryKind::File {

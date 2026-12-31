@@ -128,7 +128,7 @@ Every request is authorized by the access decision at classification ([ADR-0024]
 |---|---|
 | `ListDir{path, cursor, limit=500}` | `DirListing{entries, next_cursor}` |
 | `Stat` | `StatResult` |
-| `ReadFile{path, offset, length}` | `ReadFileBegin` + raw bytes |
+| `ReadFile{path, offset, length}` | `ReadFileBegin{total_size}` + raw bytes. A whole-file read that is not exactly `total_size` long is discarded |
 | `WriteFile{path, size, mode}` | bytes follow, written under `.tradr-partial`, then renamed. Modes: `CREATE_NEW`, `RENAME_IF_EXISTS`, `OVERWRITE` |
 | `Mkdir`, `Delete{recursive}`, `Rename{from,to}` | `Ack` |
 | `Watch` | `FsEvent` stream (not built) |

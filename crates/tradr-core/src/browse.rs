@@ -800,7 +800,7 @@ async fn handle_message(
             let mut read_buf = vec![0u8; 64 * 1024];
 
             while remaining > 0 {
-                let to_read = (remaining as usize).min(read_buf.len());
+                let to_read = remaining.min(read_buf.len() as u64) as usize;
                 let n = reader
                     .read_at(current_offset, &mut read_buf[..to_read])
                     .await

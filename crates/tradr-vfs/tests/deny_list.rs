@@ -248,3 +248,96 @@ async fn a_listing_omits_denied_entries() {
         );
     }
 }
+
+// APFS and casefolded ext4/f2fs open `.ssh` under each of these spellings.
+#[tokio::test]
+async fn a_spelling_a_filesystem_folds_onto_a_denied_name_is_denied() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (vfs, root) = rooted(dir.path());
+    for path in [
+        ".\u{17f}\u{17f}h/config",
+        ".\u{df}h/config",
+        ".\u{212a}ube/config",
+        "server.\u{212a}EY",
+        ".s\u{200d}sh/config",
+        ".env\u{fe0f}",
+        ".e\u{ad}nv",
+        "id_r\u{17f}a",
+    ] {
+        assert_eq!(
+            deny_verdict(&vfs, root, path).await,
+            Err(VfsError::DenyListed),
+            "{path:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ordinary_non_ascii_names_are_not_denied() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (vfs, root) = rooted(dir.path());
+    for path in [
+        "\u{914d}\u{7f6e}\u{56f3}.pdf",
+        "stra\u{df}e.txt",
+        "\u{17f}.key.txt",
+        "\u{1f468}\u{200d}\u{1f469}.png",
+    ] {
+        assert_ne!(
+            deny_verdict(&vfs, root, path).await,
+            Err(VfsError::DenyListed),
+            "{path:?}"
+        );
+    }
+}
+
+#[cfg(windows)]
+mod windows_names {
+    use super::*;
+
+    // `name::$DATA` is another spelling of `name`, and `name:other` hides bytes behind it.
+    #[tokio::test]
+    async fn an_alternate_stream_is_never_opened() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join(".env"), b"SECRET").expect("write");
+        std::fs::write(dir.path().join("note.txt"), b"hi").expect("write");
+        let (vfs, root) = rooted(dir.path());
+        for path in [".env::$DATA", "note.txt::$DATA", "note.txt:hidden"] {
+            assert!(vfs.open_read(root, &rel(path)).await.is_err(), "{path}");
+            assert!(vfs.stat(root, &rel(path)).await.is_err(), "{path}");
+            assert!(vfs.open_write(root, &rel(path)).await.is_err(), "{path}");
+            assert!(vfs.remove(root, &rel(path)).await.is_err(), "{path}");
+        }
+        for to in ["moved.txt:hidden", ".env::$DATA"] {
+            assert!(
+                vfs.rename(root, &rel("note.txt"), &rel(to)).await.is_err(),
+                "{to}"
+            );
+        }
+        assert_eq!(std::fs::read(dir.path().join(".env")).unwrap(), b"SECRET");
+    }
+
+    // Volumes that keep 8.3 names open `.ssh` as `SSH~1`; one that does not has nothing to refuse.
+    #[tokio::test]
+    async fn a_short_name_does_not_reach_a_denied_entry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join(".ssh")).expect("mkdir");
+        std::fs::write(dir.path().join(".ssh/config"), b"SECRET").expect("write");
+        let (vfs, root) = rooted(dir.path());
+        if !dir.path().join("SSH~1").exists() {
+            eprintln!("this volume keeps no 8.3 names");
+            return;
+        }
+        assert!(vfs.open_read(root, &rel("SSH~1/config")).await.is_err());
+        assert!(vfs.stat(root, &rel("SSH~1/config")).await.is_err());
+        assert!(vfs.list(root, &rel("SSH~1")).await.is_err());
+        assert!(vfs.open_write(root, &rel("SSH~1/new")).await.is_err());
+        assert!(vfs.create_dir(root, &rel("SSH~1/new")).await.is_err());
+        assert!(vfs.remove(root, &rel("SSH~1/config")).await.is_err());
+        std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
+        assert!(
+            vfs.rename(root, &rel("a.txt"), &rel("SSH~1/a.txt"))
+                .await
+                .is_err()
+        );
+    }
+}

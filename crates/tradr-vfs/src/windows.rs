@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::SeekFrom;
-use std::path::PathBuf;
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use tradr_core::{
@@ -44,19 +45,82 @@ fn check_stat_kind(meta: &std::fs::Metadata) -> Result<EntryKind, VfsError> {
     }
 }
 
-fn resolve_path(root_entry: &RootEntry, at: &RelPath) -> Result<PathBuf, VfsError> {
-    let mut current_path = root_entry.canonical_path.clone();
+// Opens a reparse point itself instead of what it points to, so the handle shows its true kind.
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
-    for comp in at.components() {
-        current_path.push(comp);
+// `name:stream` opens an NTFS stream, and `name::$DATA` is a second spelling of `name`.
+fn check_component(component: &str) -> Result<(), VfsError> {
+    if component.contains(':') {
+        return Err(VfsError::DenyListed);
+    }
+    Ok(())
+}
 
-        let meta = std::fs::symlink_metadata(&current_path).map_err(map_io_err)?;
+// An 8.3 short name reaches an entry under a name the caller's own deny check never saw.
+fn check_real_path(root: &RootEntry, path: &Path, asked: &[&str]) -> Result<(), VfsError> {
+    let real = path.canonicalize().map_err(map_io_err)?;
+    let inside = real
+        .strip_prefix(&root.canonical_path)
+        .map_err(|_| VfsError::OutsideRoot)?;
+    let names: Vec<String> = inside
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let as_asked = names.len() == asked.len()
+        && names
+            .iter()
+            .zip(asked)
+            .all(|(real, asked)| real.eq_ignore_ascii_case(asked));
+    if !as_asked && is_denied_for_write(&names) {
+        return Err(VfsError::DenyListed);
+    }
+    Ok(())
+}
+
+fn resolve_components(root: &RootEntry, components: &[&str]) -> Result<PathBuf, VfsError> {
+    let mut path = root.canonical_path.clone();
+    for comp in components {
+        check_component(comp)?;
+        path.push(comp);
+        let meta = std::fs::symlink_metadata(&path).map_err(map_io_err)?;
         if meta.file_type().is_symlink() {
             return Err(VfsError::UnsupportedEntry);
         }
     }
+    if !components.is_empty() {
+        check_real_path(root, &path, components)?;
+    }
+    Ok(path)
+}
 
-    Ok(current_path)
+fn resolve_path(root: &RootEntry, at: &RelPath) -> Result<PathBuf, VfsError> {
+    let components: Vec<&str> = at.components().collect();
+    resolve_components(root, &components)
+}
+
+// The target itself may be absent; one that exists has to be what it is called.
+fn resolve_target(root: &RootEntry, target: &str, parents: &[&str]) -> Result<PathBuf, VfsError> {
+    let path = resolve_components(root, parents)?.join(target);
+    check_component(target)?;
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            check_stat_kind(&meta)?;
+            let asked = [parents, &[target]].concat();
+            check_real_path(root, &path, &asked)?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(map_io_err(e)),
+    }
+    Ok(path)
+}
+
+fn check_opened(file: File) -> Result<File, VfsError> {
+    let meta = file.metadata().map_err(map_io_err)?;
+    match check_stat_kind(&meta)? {
+        EntryKind::File => Ok(file),
+        EntryKind::Directory => Err(VfsError::WrongKind),
+    }
 }
 
 fn open_read_sync(root: &RootEntry, at: &RelPath) -> Result<File, VfsError> {
@@ -70,10 +134,12 @@ fn open_read_sync(root: &RootEntry, at: &RelPath) -> Result<File, VfsError> {
     if kind != EntryKind::File {
         return Err(VfsError::WrongKind);
     }
-    OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&path)
-        .map_err(map_io_err)
+        .map_err(map_io_err)?;
+    check_opened(file)
 }
 
 fn open_write_sync(root: &RootEntry, at: &RelPath) -> Result<File, VfsError> {
@@ -81,42 +147,25 @@ fn open_write_sync(root: &RootEntry, at: &RelPath) -> Result<File, VfsError> {
         return Err(VfsError::ReadOnly);
     }
     check_deny_list_write(at)?;
-    if at.as_str().is_empty() {
-        return Err(VfsError::WrongKind);
-    }
-
-    let mut parent_path = root.canonical_path.clone();
     let components: Vec<&str> = at.components().collect();
-    if components.is_empty() {
+    let Some((target, parents)) = components.split_last() else {
+        return Err(VfsError::WrongKind);
+    };
+    let path = resolve_target(root, target, parents)?;
+    if let Ok(meta) = std::fs::symlink_metadata(&path)
+        && check_stat_kind(&meta)? != EntryKind::File
+    {
         return Err(VfsError::WrongKind);
     }
-    let (target, parents) = components.split_last().unwrap();
-
-    for comp in parents {
-        parent_path.push(comp);
-        let meta = std::fs::symlink_metadata(&parent_path).map_err(map_io_err)?;
-        if meta.file_type().is_symlink() {
-            return Err(VfsError::UnsupportedEntry);
-        }
-    }
-
-    parent_path.push(target);
-    let path = parent_path;
-
-    if let Ok(meta) = std::fs::symlink_metadata(&path) {
-        let kind = check_stat_kind(&meta)?;
-        if kind != EntryKind::File {
-            return Err(VfsError::WrongKind);
-        }
-    }
-
-    OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&path)
-        .map_err(map_io_err)
+        .map_err(map_io_err)?;
+    check_opened(file)
 }
 
 fn stat_sync(root: &RootEntry, at: &RelPath) -> Result<Metadata, VfsError> {
@@ -153,8 +202,11 @@ fn create_dir_sync(root: &RootEntry, at: &RelPath) -> Result<(), VfsError> {
     }
 
     let mut current_path = root.canonical_path.clone();
+    let mut walked = Vec::new();
     for comp in at.components() {
+        check_component(comp)?;
         current_path.push(comp);
+        walked.push(comp);
 
         match std::fs::symlink_metadata(&current_path) {
             Ok(meta) => {
@@ -164,6 +216,7 @@ fn create_dir_sync(root: &RootEntry, at: &RelPath) -> Result<(), VfsError> {
                 if !meta.is_dir() {
                     return Err(VfsError::WrongKind);
                 }
+                check_real_path(root, &current_path, &walked)?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 std::fs::create_dir_all(&current_path).map_err(map_io_err)?;
@@ -233,21 +286,12 @@ fn rename_internal(
         }
     }
 
-    let mut to_parent_path = root.canonical_path.clone();
-    for comp in to_parents {
-        to_parent_path.push(comp);
-        let meta = std::fs::symlink_metadata(&to_parent_path).map_err(map_io_err)?;
-        if meta.file_type().is_symlink() {
-            return Err(VfsError::UnsupportedEntry);
-        }
-    }
-    let to_path = to_parent_path.join(to_target);
+    check_component(to_target)?;
+    let to_path = resolve_components(root, to_parents)?.join(to_target);
 
     match mode {
         RenameMode::Replace => {
-            if let Ok(meta) = std::fs::symlink_metadata(&to_path) {
-                check_stat_kind(&meta)?;
-            }
+            resolve_target(root, to_target, to_parents)?;
             std::fs::rename(&from_path, &to_path).map_err(map_io_err)?;
         }
         RenameMode::NoReplace(lock) => {

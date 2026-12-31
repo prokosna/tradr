@@ -23,7 +23,7 @@ Resolution:
 4. The type must be a regular file or a directory. Symlinks (even pointing inside), devices, FIFOs and sockets are rejected.
 5. Deny list.
 
-**Validation and open are never separated (TOCTOU).** Linux uses `openat2(RESOLVE_BENEATH)`, falling back to a per-component `openat(O_NOFOLLOW)`. Windows opens each component with `FILE_FLAG_OPEN_REPARSE_POINT` and rejects reparse points. Android adopts a descriptor in one `unsafe` call ([ADR-0023](adr/0023-one-unsafe-call-adopts-an-android-descriptor.md)).
+**Validation and open are never separated (TOCTOU).** Linux uses `openat2(RESOLVE_BENEATH)`, falling back to a per-component `openat(O_NOFOLLOW)`. Windows checks each component, refuses `:` (NTFS streams), runs the deny list again on the real path (8.3 short names), then opens the target with `FILE_FLAG_OPEN_REPARSE_POINT` and checks the handle. Its parents are not held open, so a local process swapping one for a link in between is not defended; a peer cannot create links. Android adopts a descriptor in one `unsafe` call ([ADR-0023](adr/0023-one-unsafe-call-adopts-an-android-descriptor.md)).
 
 ### Deny list
 
@@ -34,7 +34,7 @@ Resolution:
 .tradr-partial (from peers)
 ```
 
-- A pattern matches **path components**, not whole paths. A pattern containing `/` matches a consecutive run of components, and `*` never crosses a separator. Matching is ASCII case-insensitive.
+- A pattern matches **path components**, not whole paths. A pattern containing `/` matches a consecutive run of components, and `*` never crosses a separator. Matching folds Unicode case and drops ignorable code points, because APFS and casefolded ext4/f2fs open `.ssh` under other spellings.
 - A denied entry is omitted from listings and refused by every operation.
 - `.git`, `node_modules` and similar are **not** denied (they may be collapsed in the UI).
 - Below the partial root, listing uses the same write-deny rule the other operations use. The partial root itself stays hidden from peers.
