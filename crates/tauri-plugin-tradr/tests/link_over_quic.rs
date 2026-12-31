@@ -370,7 +370,8 @@ async fn run_test() {
         trust: bob_trust,
         registry: replier_registry.clone(),
         secrets: replier_secrets,
-        account_unchanged: &|| true,
+        invites: Arc::new(LinkInviteState::new()),
+        generation: 0,
     };
 
     let candidate = Candidate::new(TransportId::new("direct-quic"), &inviter_addr.to_string())

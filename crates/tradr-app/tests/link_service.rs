@@ -1146,3 +1146,53 @@ async fn closing_the_window_after_an_approval_records_nothing() {
         "the other device was told yes"
     );
 }
+
+// The switch removes the old account's Links first and adopts the new account last. Nothing
+// may be recorded in between, whichever side of the exchange this device is on.
+#[tokio::test]
+async fn no_link_is_recorded_during_an_account_switch() {
+    let alice = identity(1);
+    let bob = identity(2);
+    let invites = Arc::new(LinkInviteState::new());
+    let sink = AnsweringSink::new(invites.clone(), LinkDecision::Approve);
+    let (f, _dir) = fixture(invites, sink);
+    let before = f.invites.generation();
+
+    let switch = f.invites.switch_accounts();
+    let during = f.invites.generation();
+    f.invites
+        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .expect("nothing is pending");
+    let mut send = RecordingSend {
+        written: f.written.clone(),
+    };
+    let outcome = f
+        .service
+        .serve(
+            &mut send,
+            a_reply(invite_id(9), &bob, half(0xB2)),
+            bob.device_id(),
+            MAX_FRAME,
+        )
+        .await;
+    assert!(!matches!(
+        outcome,
+        Ok(tradr_app::link_exchange::LinkOutcome::Linked(_))
+    ));
+    assert!(f.registry.lock().expect("not poisoned").links().is_empty());
+    assert!(f.invites.record_since(during, || Ok(())).is_err());
+
+    f.invites
+        .open(an_invite(&alice, invite_id(4), half(0xC3)))
+        .expect("nothing is pending");
+    drop(switch);
+    assert!(
+        f.invites.open_invite().is_none(),
+        "an invite of the old account outlived the switch"
+    );
+    for generation in [before, during] {
+        assert!(f.invites.record_since(generation, || Ok(())).is_err());
+    }
+    let after = f.invites.generation();
+    assert!(f.invites.record_since(after, || Ok(())).is_ok());
+}

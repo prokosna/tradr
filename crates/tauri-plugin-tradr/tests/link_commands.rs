@@ -20,6 +20,7 @@ use sha2::Sha256;
 
 use tauri_plugin_tradr::link_commands::{ReplierDeps, dial_target, execute_send_link_reply};
 use tradr_app::link_exchange::{LinkExchangeError, LinkOutcome};
+use tradr_app::link_invite::LinkInviteState;
 use tradr_app::peer_trust::{JwksFetch, PeerTrust};
 use tradr_core::{
     BoxFuture, Clock, DeviceId, DisplayName, HalfSecret, Invite, InviteId, KeyStore, LinkApprove,
@@ -615,7 +616,8 @@ async fn an_approve_on_the_wire_links_and_the_secret_is_stored() {
         trust: f.trust.clone(),
         registry: f.registry.clone(),
         secrets: f.secrets.clone(),
-        account_unchanged: &|| true,
+        invites: Arc::new(LinkInviteState::new()),
+        generation: 0,
     };
     let clock = clock_at(NOW);
     let rng = SeededRng::new(7);
@@ -671,6 +673,7 @@ async fn an_approve_after_this_device_changed_accounts_stores_nothing() {
         token(ALICE_SUB, &alice, NOW),
     );
     let (f, _dir) = fixture();
+    let invites = Arc::new(LinkInviteState::new());
     let (chan_replier, chan_inviter) =
         mock_channel_pair(bob.device_id(), alice.device_id(), MAX_FRAME);
 
@@ -682,7 +685,8 @@ async fn an_approve_after_this_device_changed_accounts_stores_nothing() {
         trust: f.trust.clone(),
         registry: f.registry.clone(),
         secrets: f.secrets.clone(),
-        account_unchanged: &|| false,
+        invites: invites.clone(),
+        generation: invites.generation(),
     };
     let clock = clock_at(NOW);
     let rng = SeededRng::new(7);
@@ -698,6 +702,7 @@ async fn an_approve_after_this_device_changed_accounts_stores_nothing() {
         let reply = decode_link_reply_frame(&frame).expect("bob's reply decodes");
         let secret = derive_link_secret(invite.half_secret(), reply.half_secret());
         let link_id = derive_link_id(&secret);
+        drop(invites.switch_accounts());
         let approve = LinkApprove::new(*invite.invite_id(), link_id);
         let frame_bytes = encode_link_approve_frame(&approve, MAX_FRAME).expect("encodes");
         send.write_all(&frame_bytes).await.expect("write");
@@ -745,7 +750,8 @@ async fn a_decline_on_the_wire_stores_nothing() {
         trust: f.trust.clone(),
         registry: f.registry.clone(),
         secrets: f.secrets.clone(),
-        account_unchanged: &|| true,
+        invites: Arc::new(LinkInviteState::new()),
+        generation: 0,
     };
     let clock = clock_at(NOW);
     let rng = SeededRng::new(7);
@@ -815,7 +821,8 @@ async fn an_expired_invite_is_refused_before_a_byte_is_written() {
         trust: f.trust.clone(),
         registry: f.registry.clone(),
         secrets: f.secrets.clone(),
-        account_unchanged: &|| true,
+        invites: Arc::new(LinkInviteState::new()),
+        generation: 0,
     };
     let clock = clock_at(NOW);
     let rng = SeededRng::new(7);
@@ -873,7 +880,8 @@ async fn verification_is_asked_about_the_channels_device_id_never_one_recomputed
         trust: f.trust.clone(),
         registry: f.registry.clone(),
         secrets: f.secrets.clone(),
-        account_unchanged: &|| true,
+        invites: Arc::new(LinkInviteState::new()),
+        generation: 0,
     };
     let clock = clock_at(NOW);
     let rng = SeededRng::new(7);
@@ -1028,7 +1036,8 @@ async fn replier_display_name_travels_in_the_link_reply_frame() {
         trust: f.trust.clone(),
         registry: f.registry.clone(),
         secrets: f.secrets.clone(),
-        account_unchanged: &|| true,
+        invites: Arc::new(LinkInviteState::new()),
+        generation: 0,
     };
     let clock = clock_at(NOW);
     let rng = SeededRng::new(7);
@@ -1085,7 +1094,8 @@ async fn replier_with_no_display_name_omits_it_from_link_reply() {
         trust: f.trust.clone(),
         registry: f.registry.clone(),
         secrets: f.secrets.clone(),
-        account_unchanged: &|| true,
+        invites: Arc::new(LinkInviteState::new()),
+        generation: 0,
     };
     let clock = clock_at(NOW);
     let rng = SeededRng::new(7);
