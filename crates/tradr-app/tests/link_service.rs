@@ -226,7 +226,7 @@ struct ClosingFetch(Arc<LinkInviteState>);
 impl JwksFetch for ClosingFetch {
     fn fetch<'a>(&'a self, _jwks_uri: &'a str) -> BoxFuture<'a, Result<Vec<u8>, String>> {
         Box::pin(async move {
-            self.0.close();
+            drop(self.0.switch_accounts());
             Ok(document(&[published_key(KID)]))
         })
     }
@@ -336,7 +336,7 @@ impl ProposalSink for AnsweringSink {
 
         if let Some(invite) = self.reopen_with.lock().expect("not poisoned").take() {
             *self.reopen_while_pending.lock().expect("not poisoned") =
-                Some(self.invites.open(invite));
+                Some(self.invites.open(self.invites.generation(), invite));
         }
 
         if let Some(decision) = self.decision.lock().expect("not poisoned").take() {
@@ -488,7 +488,10 @@ async fn the_channels_device_id_decides_and_never_one_recomputed_from_the_reply(
     let invites = Arc::new(LinkInviteState::new());
     let (f, _dir) = fixture(invites, Arc::new(SilentSink));
     f.invites
-        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .open(
+            f.invites.generation(),
+            an_invite(&alice, invite_id(9), half(0xA1)),
+        )
         .expect("nothing is pending");
 
     let mut send = RecordingSend {
@@ -534,7 +537,10 @@ async fn a_reply_the_channel_authenticated_links_and_records_the_secret_first() 
     let half_a = half(0xA1);
     let half_b = half(0xB2);
     f.invites
-        .open(an_invite(&alice, invite_id(9), half_a))
+        .open(
+            f.invites.generation(),
+            an_invite(&alice, invite_id(9), half_a),
+        )
         .expect("nothing is pending");
 
     let mut send = RecordingSend {
@@ -593,7 +599,10 @@ async fn a_reply_naming_another_invite_leaves_the_window_open() {
     let invites = Arc::new(LinkInviteState::new());
     let (f, _dir) = fixture(invites, Arc::new(SilentSink));
     f.invites
-        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .open(
+            f.invites.generation(),
+            an_invite(&alice, invite_id(9), half(0xA1)),
+        )
         .expect("nothing is pending");
 
     let mut send = RecordingSend {
@@ -637,7 +646,10 @@ async fn the_exchange_the_window_is_holding_closes_it() {
         let sink = AnsweringSink::new(invites.clone(), decision);
         let (f, _dir) = fixture(invites, sink);
         f.invites
-            .open(an_invite(&alice, invite_id(9), half(0xA1)))
+            .open(
+                f.invites.generation(),
+                an_invite(&alice, invite_id(9), half(0xA1)),
+            )
             .expect("nothing is pending");
 
         let mut send = RecordingSend {
@@ -674,7 +686,10 @@ async fn the_first_answer_takes_the_pending_place_and_a_second_finds_nothing() {
     let sink = AnsweringSink::new(invites.clone(), LinkDecision::Approve);
     let (f, _dir) = fixture(invites, sink.clone());
     f.invites
-        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .open(
+            f.invites.generation(),
+            an_invite(&alice, invite_id(9), half(0xA1)),
+        )
         .expect("nothing is pending");
 
     assert!(
@@ -720,7 +735,10 @@ async fn a_new_invite_is_refused_while_a_decision_waits_and_replaces_when_none_d
     sink.reopening(an_invite(&alice, invite_id(4), half(0xC3)));
     let (f, _dir) = fixture(invites, sink.clone());
     f.invites
-        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .open(
+            f.invites.generation(),
+            an_invite(&alice, invite_id(9), half(0xA1)),
+        )
         .expect("nothing is pending");
 
     let mut send = RecordingSend {
@@ -747,7 +765,10 @@ async fn a_new_invite_is_refused_while_a_decision_waits_and_replaces_when_none_d
     // Nothing is pending now, so the same call succeeds and the window
     // holds the invite the person is being shown.
     f.invites
-        .open(an_invite(&alice, invite_id(4), half(0xC3)))
+        .open(
+            f.invites.generation(),
+            an_invite(&alice, invite_id(4), half(0xC3)),
+        )
         .expect("no decision waits any more");
     assert_eq!(
         f.invites
@@ -849,7 +870,10 @@ async fn a_registry_that_could_not_be_built_declines_with_no_reason() {
     );
 
     invites
-        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .open(
+            invites.generation(),
+            an_invite(&alice, invite_id(9), half(0xA1)),
+        )
         .expect("nothing is pending");
 
     let written = Arc::new(Mutex::new(Vec::new()));
@@ -893,7 +917,10 @@ async fn a_wait_that_reaches_the_deadline_leaves_no_parked_decision_behind() {
     let invites = Arc::new(LinkInviteState::new());
     let (f, _dir) = fixture(invites, Arc::new(UnansweringSink));
     f.invites
-        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .open(
+            f.invites.generation(),
+            an_invite(&alice, invite_id(9), half(0xA1)),
+        )
         .expect("nothing is pending");
 
     let mut send = RecordingSend {
@@ -923,7 +950,10 @@ async fn a_wait_that_reaches_the_deadline_leaves_no_parked_decision_behind() {
         "an exchange that ended unanswered must not leave its slot behind"
     );
     f.invites
-        .open(an_invite(&alice, invite_id(4), half(0xC3)))
+        .open(
+            f.invites.generation(),
+            an_invite(&alice, invite_id(4), half(0xC3)),
+        )
         .expect("a fresh invite opens once the abandoned decision is gone");
 }
 
@@ -945,7 +975,10 @@ async fn a_new_invite_is_refused_while_a_reply_is_still_being_verified() {
     let trust = PeerTrust::new(profile(), Arc::new(SilentFetch));
     let (f, _dir) = fixture_trusting(trust, invites, Arc::new(SilentSink));
     f.invites
-        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .open(
+            f.invites.generation(),
+            an_invite(&alice, invite_id(9), half(0xA1)),
+        )
         .expect("nothing is pending");
 
     let mut send = RecordingSend {
@@ -961,7 +994,10 @@ async fn a_new_invite_is_refused_while_a_reply_is_still_being_verified() {
     assert!(f.invites.pending().is_none(), "nothing is verified yet");
 
     assert!(matches!(
-        f.invites.open(an_invite(&alice, invite_id(4), half(0xC3))),
+        f.invites.open(
+            f.invites.generation(),
+            an_invite(&alice, invite_id(4), half(0xC3))
+        ),
         Err(InviteWindowError::DecisionPending)
     ));
 }
@@ -973,7 +1009,10 @@ async fn an_answer_naming_another_proposal_leaves_the_parked_one_waiting() {
     let invites = Arc::new(LinkInviteState::new());
     let (f, _dir) = fixture(invites, Arc::new(UnansweringSink));
     f.invites
-        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .open(
+            f.invites.generation(),
+            an_invite(&alice, invite_id(9), half(0xA1)),
+        )
         .expect("nothing is pending");
 
     let mut send = RecordingSend {
@@ -1013,7 +1052,10 @@ async fn a_dropped_exchange_frees_the_window() {
     let invites = Arc::new(LinkInviteState::new());
     let (f, _dir) = fixture(invites, Arc::new(UnansweringSink));
     f.invites
-        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .open(
+            f.invites.generation(),
+            an_invite(&alice, invite_id(9), half(0xA1)),
+        )
         .expect("nothing is pending");
 
     let mut send = RecordingSend {
@@ -1031,7 +1073,10 @@ async fn a_dropped_exchange_frees_the_window() {
 
     assert!(f.invites.pending().is_none());
     f.invites
-        .open(an_invite(&alice, invite_id(4), half(0xC3)))
+        .open(
+            f.invites.generation(),
+            an_invite(&alice, invite_id(4), half(0xC3)),
+        )
         .expect("the window is free again");
 }
 
@@ -1044,7 +1089,10 @@ async fn closing_the_window_declines_the_exchange_in_it() {
     let invites = Arc::new(LinkInviteState::new());
     let (f, _dir) = fixture(invites, Arc::new(UnansweringSink));
     f.invites
-        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .open(
+            f.invites.generation(),
+            an_invite(&alice, invite_id(9), half(0xA1)),
+        )
         .expect("nothing is pending");
 
     let mut send = RecordingSend {
@@ -1057,7 +1105,7 @@ async fn closing_the_window_declines_the_exchange_in_it() {
         MAX_FRAME,
     );
     assert!(poll_once(exchange.as_mut()).is_pending());
-    f.invites.close();
+    drop(f.invites.switch_accounts());
 
     let outcome = exchange.await.expect("a decline is a completed exchange");
     assert!(matches!(
@@ -1075,7 +1123,10 @@ async fn closing_the_window_during_verification_asks_nobody() {
     let trust = PeerTrust::new(profile(), Arc::new(ClosingFetch(invites.clone())));
     let (f, _dir) = fixture_trusting(trust, invites, Arc::new(SilentSink));
     f.invites
-        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .open(
+            f.invites.generation(),
+            an_invite(&alice, invite_id(9), half(0xA1)),
+        )
         .expect("nothing is pending");
 
     let mut send = RecordingSend {
@@ -1098,7 +1149,10 @@ async fn closing_the_window_during_verification_asks_nobody() {
 
     assert!(f.registry.lock().expect("not poisoned").links().is_empty());
     f.invites
-        .open(an_invite(&alice, invite_id(4), half(0xC3)))
+        .open(
+            f.invites.generation(),
+            an_invite(&alice, invite_id(4), half(0xC3)),
+        )
         .expect("the window is free again");
 }
 
@@ -1111,7 +1165,10 @@ async fn closing_the_window_after_an_approval_records_nothing() {
     let invites = Arc::new(LinkInviteState::new());
     let (f, _dir) = fixture(invites, Arc::new(UnansweringSink));
     f.invites
-        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .open(
+            f.invites.generation(),
+            an_invite(&alice, invite_id(9), half(0xA1)),
+        )
         .expect("nothing is pending");
 
     let mut send = RecordingSend {
@@ -1128,7 +1185,7 @@ async fn closing_the_window_after_an_approval_records_nothing() {
     f.invites
         .answer(&shown.link_id, LinkDecision::Approve)
         .expect("the proposal on the screen is answerable");
-    f.invites.close();
+    drop(f.invites.switch_accounts());
 
     let outcome = exchange.await;
     assert!(
@@ -1145,4 +1202,36 @@ async fn closing_the_window_after_an_approval_records_nothing() {
         approve_frame_in(&written).is_none(),
         "the other device was told yes"
     );
+}
+
+// The switch removes the old account's Links first and adopts the new account last. Nothing
+// that read the old account's token before that may open an invite or record a Link.
+#[test]
+fn nothing_of_the_old_account_survives_an_account_switch() {
+    let alice = identity(1);
+    let invites = LinkInviteState::new();
+    let refused = |generation| {
+        let opened = invites.open(generation, an_invite(&alice, invite_id(4), half(0xC3)));
+        matches!(opened, Err(InviteWindowError::AccountChanged))
+            && invites.record_since(generation, || Ok(())).is_err()
+            && invites.open_invite().is_none()
+    };
+    let before = invites.generation();
+    invites
+        .open(before, an_invite(&alice, invite_id(9), half(0xA1)))
+        .expect("nothing is pending");
+
+    let switch = invites.switch_accounts();
+    let during = invites.generation();
+    assert!(refused(before), "during the switch");
+    assert!(refused(during), "started during the switch");
+
+    drop(switch);
+    assert!(refused(before), "after the switch");
+    assert!(refused(during), "after the switch it started in");
+    let after = invites.generation();
+    assert!(invites.record_since(after, || Ok(())).is_ok());
+    invites
+        .open(after, an_invite(&alice, invite_id(9), half(0xA1)))
+        .expect("the new account can link");
 }

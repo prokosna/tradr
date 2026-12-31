@@ -122,7 +122,12 @@ describe("App component", () => {
 			adoptedId: "adopted-1",
 		});
 
-		render(<App />);
+		// As main.tsx renders it: the first of two mounts may be the one that takes the files.
+		render(
+			<StrictMode>
+				<App />
+			</StrictMode>,
+		);
 
 		await screen.findByRole("heading", { name: "Send to" });
 		fireEvent.click(await screen.findByText("Pixel 8"));

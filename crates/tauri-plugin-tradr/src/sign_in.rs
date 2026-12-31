@@ -190,9 +190,8 @@ pub async fn confirm_account_switch<R: tauri::Runtime>(
         .take()
         .ok_or_else(|| "no account switch is waiting".to_string())?;
 
-    // An open invite carries the previous account's token, and could add a
-    // Link behind the removal below.
-    invites.close();
+    // An exchange under way would add the previous account's Link behind the removal below.
+    let _switch = invites.switch_accounts();
 
     brokr
         .clear()

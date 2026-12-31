@@ -73,6 +73,8 @@ pub enum InviteWindowError {
     /// `answer` named a proposal that is not the one parked, or whose
     /// exchange is no longer listening.
     NoPendingDecision,
+    /// This device changed accounts after the caller read its token.
+    AccountChanged,
 }
 
 impl fmt::Display for InviteWindowError {
@@ -85,6 +87,7 @@ impl fmt::Display for InviteWindowError {
                 )
             }
             Self::NoPendingDecision => write!(f, "no decision is waiting to be answered"),
+            Self::AccountChanged => write!(f, "this device changed accounts while linking"),
         }
     }
 }
@@ -103,8 +106,12 @@ struct Inner {
     open: Option<Invite>,
     // Set from the moment a reply takes the invite until its exchange ends.
     serving: bool,
-    // Set by `close` while an exchange is served, so that one ends as declined.
+    // Set by a switch while an exchange is served, so that one ends as declined.
     closed: bool,
+    // Counts closings, so an exchange this device started can tell that one came between.
+    generation: u64,
+    // Set while the previous account's Links are being removed.
+    switching: bool,
     pending: Option<Parked>,
 }
 
@@ -115,6 +122,37 @@ struct Inner {
 /// and closing the window on a `LinkReply` must never race anything else.
 pub struct LinkInviteState {
     inner: Mutex<Inner>,
+}
+
+/// An account switch in progress.
+#[must_use]
+pub struct AccountSwitch<'a> {
+    window: &'a LinkInviteState,
+}
+
+impl Drop for AccountSwitch<'_> {
+    // Until now a caller could still read the token of the account that just left.
+    fn drop(&mut self) {
+        let mut inner = self.window.lock();
+        inner.close();
+        inner.switching = false;
+    }
+}
+
+impl Inner {
+    fn close(&mut self) {
+        self.open = None;
+        self.pending = None;
+        self.closed = true;
+        self.generation += 1;
+    }
+
+    fn check(&self, generation: u64) -> Result<(), InviteWindowError> {
+        if self.switching || self.generation != generation {
+            return Err(InviteWindowError::AccountChanged);
+        }
+        Ok(())
+    }
 }
 
 impl LinkInviteState {
@@ -135,9 +173,11 @@ impl LinkInviteState {
 
     /// Opens `invite`, replacing whatever was open. Refused while an
     /// exchange is being served (docs/11): its end, by an answer or by its
-    /// deadline, is what frees this window to be opened again.
-    pub fn open(&self, invite: Invite) -> Result<(), InviteWindowError> {
+    /// deadline, is what frees this window to be opened again. Refused too when the
+    /// window was closed since `generation`, whose token the invite carries.
+    pub fn open(&self, generation: u64, invite: Invite) -> Result<(), InviteWindowError> {
         let mut inner = self.lock();
+        inner.check(generation)?;
         if inner.serving {
             return Err(InviteWindowError::DecisionPending);
         }
@@ -150,12 +190,32 @@ impl LinkInviteState {
         self.lock().open.clone()
     }
 
-    /// Closes the window. An exchange already being served ends as declined.
-    pub fn close(&self) {
+    /// Closes the window for an account switch; an exchange being served ends as declined.
+    /// Nothing is opened or recorded until the guard is dropped, nor by anyone who read the
+    /// generation before that.
+    pub fn switch_accounts(&self) -> AccountSwitch<'_> {
         let mut inner = self.lock();
-        inner.open = None;
-        inner.pending = None;
-        inner.closed = true;
+        inner.close();
+        inner.switching = true;
+        drop(inner);
+        AccountSwitch { window: self }
+    }
+
+    /// What `open` and `record_since` compare. Read before the account's token is.
+    pub fn generation(&self) -> u64 {
+        self.lock().generation
+    }
+
+    /// Runs `record` for an exchange this device started at `generation`, unless the
+    /// window was closed since.
+    pub fn record_since(
+        &self,
+        generation: u64,
+        record: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let inner = self.lock();
+        inner.check(generation).map_err(|e| e.to_string())?;
+        record()
     }
 
     // Takes the invite to serve one reply, but only when the window holds
@@ -186,7 +246,7 @@ impl LinkInviteState {
     }
 
     // Runs `record` unless the window was closed. The lock is held across it,
-    // so a `close` comes either before the Link exists or after it is there.
+    // so a switch comes either before the Link exists or after it is there.
     fn unless_closed(&self, record: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         let inner = self.lock();
         if inner.closed {
