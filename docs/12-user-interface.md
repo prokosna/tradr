@@ -45,8 +45,9 @@ The **Refresh** button in the device-list header rechecks every device (shows "C
 2. Linked accounts (invite, paste a code, list with the "Let this account's devices open and change my folder" toggle).
 3. Add a device by address.
 4. Deliver when a device is offline. Connect by pasting a Brokr link; typing the address and token is a fallback. Once connected: status, how many deliveries were dropped unverified, Check now, Disconnect, Show link with Copy.
-5. About this device: "Version `<version>` (`<commit>`)". On Android also "Receiving in the background." or "Not receiving in the background. Files arrive only while Tradr is open." with Android's refusal underneath.
-6. Advanced (collapsed): Device ID, key backing, Attestation tools.
+5. Language: Match this device, English or 日本語.
+6. About this device: "Version `<version>` (`<commit>`)". On Android also "Receiving in the background." or "Not receiving in the background. Files arrive only while Tradr is open." with Android's refusal underneath.
+7. Advanced (collapsed): Device ID, key backing, Attestation tools.
 
 ## Words
 
@@ -60,6 +61,15 @@ The **Refresh** button in the device-list header rechecks every device (shows "C
 | Attestation, Device ID, backing | Settings → Advanced only |
 
 Errors are one plain sentence, with the raw error in a smaller details line underneath.
+
+## Languages
+
+English and Japanese (`apps/tradr/src/i18n`: `en.ts` is the source, `ja.ts` must answer every key or the build fails).
+
+- The webview decides: the choice in Settings (kept in `localStorage`), else the first of the system's preferred languages that is English or Japanese, else English. Dates follow the same choice. On macOS the page sees only the languages `src-tauri/Info.plist` declares.
+- It names the language in the `ui-language` event, which relabels the desktop tray menu.
+- Android's notification comes from string resources and follows the system's language, not the choice in Settings.
+- Rust and Kotlin answer in English. The sentences a person can act on are translated by exact match (`KNOWN_ANSWERS`; a test checks each still exists in the source). Anything else is shown as it is, as a detail.
 
 ## Layout
 

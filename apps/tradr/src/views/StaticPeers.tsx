@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
+import { useMessages } from "../i18n/language.js";
 import type { StaticPeerInfo } from "../types.js";
 
 type StaticPeerListState =
@@ -14,6 +15,7 @@ type StaticPeerActionState =
 	| { status: "error"; message: string };
 
 export function StaticPeers() {
+	const m = useMessages();
 	const [list, setList] = useState<StaticPeerListState>({ status: "loading" });
 	const [name, setName] = useState("");
 	const [address, setAddress] = useState("");
@@ -39,7 +41,7 @@ export function StaticPeers() {
 		if (endpoints.length === 0) {
 			setAction({
 				status: "error",
-				message: "Enter at least one endpoint.",
+				message: m.staticPeers.enterAddress,
 			});
 			return;
 		}
@@ -76,24 +78,20 @@ export function StaticPeers() {
 
 	return (
 		<div className="stack">
-			<p className="muted">
-				Use this for a device that isn't on the same network, such as one on
-				your Tailscale network. Enter its name or address; add a port after a
-				colon if it isn't 21820.
-			</p>
+			<p className="muted">{m.staticPeers.help}</p>
 			<div className="row">
 				<label className="field">
-					<span className="small">Name (optional)</span>
+					<span className="small">{m.staticPeers.name}</span>
 					<input
 						type="text"
 						className="input"
 						value={name}
 						onChange={(e) => setName(e.target.value)}
-						placeholder="Home desktop"
+						placeholder={m.staticPeers.namePlaceholder}
 					/>
 				</label>
 				<label className="field">
-					<span className="small">Address</span>
+					<span className="small">{m.staticPeers.address}</span>
 					<input
 						type="text"
 						className="input"
@@ -108,7 +106,9 @@ export function StaticPeers() {
 					onClick={handleAdd}
 					disabled={action.status === "adding"}
 				>
-					{action.status === "adding" ? "Adding…" : "Add device"}
+					{action.status === "adding"
+						? m.staticPeers.adding
+						: m.staticPeers.add}
 				</button>
 			</div>
 
@@ -116,13 +116,15 @@ export function StaticPeers() {
 				<p className="error-text">{action.message}</p>
 			)}
 
-			{list.status === "loading" && <p className="muted">Loading devices…</p>}
+			{list.status === "loading" && (
+				<p className="muted">{m.staticPeers.loading}</p>
+			)}
 			{list.status === "error" && (
-				<p className="error-text">Could not load devices: {list.message}</p>
+				<p className="error-text">{m.staticPeers.loadFailed(list.message)}</p>
 			)}
 			{list.status === "loaded" &&
 				(list.entries.length === 0 ? (
-					<p className="muted">No devices registered yet.</p>
+					<p className="muted">{m.staticPeers.none}</p>
 				) : (
 					<ul className="list">
 						{list.entries.map((entry) => {
@@ -135,7 +137,7 @@ export function StaticPeers() {
 										<div className="stack">
 											<strong>{displayName}</strong>
 											<span className="muted small">
-												Addresses: {entry.endpoints.join(", ")}
+												{m.staticPeers.addresses(entry.endpoints.join(", "))}
 											</span>
 										</div>
 										<button
@@ -144,7 +146,7 @@ export function StaticPeers() {
 											onClick={() => handleRemove(entry.id)}
 											disabled={isRemoving}
 										>
-											{isRemoving ? "Removing…" : "Remove"}
+											{isRemoving ? m.common.removing : m.common.remove}
 										</button>
 									</div>
 								</li>

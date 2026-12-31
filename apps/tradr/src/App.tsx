@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PeerSendStatus } from "./components/DeviceTile.js";
 import { Header } from "./components/Header.js";
 import type { ActiveSendInfo, StagedFile } from "./components/SendCard.js";
+import { LanguageProvider, useMessages } from "./i18n/language.js";
 import { signedInNow } from "./signInState.js";
 import { subscribe } from "./subscribe.js";
 import type {
@@ -84,7 +85,20 @@ interface SendJob extends ActiveSendInfo {
 // Matches mDNS's verify timeout before instances are evicted (docs/03).
 const MDNS_VERIFY_TIMEOUT_MS = 10_000;
 
+/** The app, in the reader's language. */
 export function App() {
+	return (
+		<LanguageProvider>
+			<Shell />
+		</LanguageProvider>
+	);
+}
+
+function Shell() {
+	const m = useMessages();
+	// Read when an event arrives, so a language change does not resubscribe.
+	const messagesRef = useRef(m);
+	messagesRef.current = m;
 	const [route, setRoute] = useState<Route>(() =>
 		typeof window !== "undefined"
 			? parseRoute(window.location.hash)
@@ -163,7 +177,7 @@ export function App() {
 			const updated = { ...prev };
 			updated[nextJob.peerKey] = {
 				status: "sending",
-				fileName: nextJob.files[0]?.name ?? "file",
+				fileName: nextJob.files[0]?.name ?? messagesRef.current.common.file,
 				progress: null,
 			};
 			for (const queued of sendQueueRef.current) {
@@ -413,16 +427,17 @@ export function App() {
 		) => {
 			if (filesToSend.length === 0) return;
 
-			let targetName = "Unnamed device";
+			const unnamed = messagesRef.current.common.unnamedDevice;
+			let targetName = unnamed;
 			const peer = peersRef.current.find((p) => p.key === peerKey);
 			if (peer) {
-				targetName = peer.display_name || "Unnamed device";
+				targetName = peer.display_name || unnamed;
 			} else {
 				const known = knownDevicesRef.current.find(
 					(d) => d.device_id === peerKey,
 				);
 				if (known) {
-					targetName = known.display_name || "Unnamed device";
+					targetName = known.display_name || unnamed;
 				}
 			}
 
@@ -479,7 +494,9 @@ export function App() {
 					const current = activeSendRef.current;
 					if (current) {
 						const fileName =
-							event.payload.rel_path || current.files[0]?.name || "file";
+							event.payload.rel_path ||
+							current.files[0]?.name ||
+							messagesRef.current.common.file;
 						setPeerSendStates((prev) => {
 							if (prev[current.peerKey]?.status === "sending") {
 								return {
@@ -515,7 +532,9 @@ export function App() {
 					if (intent.files && intent.files.length > 0) {
 						const { staged, refused } = payloadsToStagedFiles(intent.files);
 						if (refused.length > 0) {
-							setSendError(`Could not read files: ${refused.join(", ")}`);
+							setSendError(
+								messagesRef.current.common.unreadableFiles(refused.join(", ")),
+							);
 						} else {
 							setSendError(null);
 						}
@@ -666,7 +685,7 @@ export function App() {
 			} else if (picked.length > 0) {
 				const { staged, refused } = payloadsToStagedFiles(picked);
 				if (refused.length > 0) {
-					setSendError(`Could not read files: ${refused.join(", ")}`);
+					setSendError(m.common.unreadableFiles(refused.join(", ")));
 				} else {
 					setSendError(null);
 				}
@@ -735,7 +754,7 @@ export function App() {
 	const folderPeerName =
 		currentFolderPeer?.display_name ||
 		(route.view === "folder" ? route.peerKey : "") ||
-		"Unnamed device";
+		m.common.unnamedDevice;
 
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: Window shell accepts file drop across the view
@@ -750,7 +769,7 @@ export function App() {
 		>
 			{isDragging && (
 				<div className="overlay">
-					<h2>Drop to send</h2>
+					<h2>{m.common.dropToSend}</h2>
 				</div>
 			)}
 

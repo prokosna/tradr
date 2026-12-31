@@ -1,4 +1,6 @@
 import { useState } from "react";
+import type { Messages } from "../i18n/en.js";
+import { useMessages } from "../i18n/language.js";
 import type { PeerInfo, TransferProgressPayload } from "../types.js";
 
 export type PeerSendStatus =
@@ -23,12 +25,12 @@ export interface DeviceTileProps {
 	onForget?: ((deviceId: string) => Promise<void>) | undefined;
 }
 
-function formatDeviceSource(sources: string[]): string {
+function formatDeviceSource(sources: string[], m: Messages): string {
 	if (sources.length === 0) return "";
 	if (sources.includes("mdns")) {
-		return "on this network";
+		return m.devices.onThisNetwork;
 	}
-	return "added by address";
+	return m.devices.byAddress;
 }
 
 export function DeviceTile({
@@ -41,6 +43,7 @@ export function DeviceTile({
 	onOpenFolder,
 	onForget,
 }: DeviceTileProps) {
+	const m = useMessages();
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [confirmingForget, setConfirmingForget] = useState(false);
 	const [forgetError, setForgetError] = useState<string | undefined>(undefined);
@@ -54,9 +57,9 @@ export function DeviceTile({
 		});
 	};
 
-	const name = peer.display_name || "Unnamed device";
+	const name = peer.display_name || m.common.unnamedDevice;
 	const initial = (name[0] || "?").toUpperCase();
-	const sourceText = formatDeviceSource(peer.sources);
+	const sourceText = formatDeviceSource(peer.sources, m);
 
 	const isBusy =
 		sendState?.status === "sending" || sendState?.status === "waiting";
@@ -121,8 +124,8 @@ export function DeviceTile({
 					<div className="stack">
 						<span className="small muted">
 							{sendState.progress?.status === "preparing"
-								? `Preparing ${sendState.fileName}`
-								: `Sending ${sendState.fileName}`}
+								? m.devices.preparing(sendState.fileName)
+								: m.devices.sending(sendState.fileName)}
 							{sendState.progress && sendState.progress.total_bytes > 0
 								? ` · ${percent}%`
 								: ""}
@@ -138,25 +141,25 @@ export function DeviceTile({
 						)}
 					</div>
 				) : sendState?.status === "waiting" ? (
-					<span className="small muted">Waiting…</span>
+					<span className="small muted">{m.devices.waiting}</span>
 				) : sendState?.status === "sent" ? (
 					<span className="small success-text">
-						{isOffline ? "Will deliver when it's back ✓" : "Sent ✓"}
+						{isOffline ? m.devices.willDeliver : m.devices.sent}
 					</span>
 				) : sendState?.status === "failed" ? (
 					<div className="stack">
 						<span className="small error-text">
 							{isOffline
-								? "Couldn't hand this over."
-								: `Couldn't send to ${name}.`}
+								? m.devices.handOverFailed
+								: m.devices.sendFailed(name)}
 						</span>
-						<span className="small muted">{sendState.error}</span>
+						<span className="small muted">
+							{m.errors.detail(sendState.error)}
+						</span>
 					</div>
 				) : isOffline ? (
 					<span className="small muted device-tile-source">
-						{brokrConfigured
-							? "offline"
-							: "offline · set up delivery in Settings to send later"}
+						{brokrConfigured ? m.devices.offline : m.devices.offlineNoBrokr}
 					</span>
 				) : (
 					sourceText.length > 0 && (
@@ -167,7 +170,7 @@ export function DeviceTile({
 
 			{hasWaitingFiles && (!isOffline || brokrConfigured) && (
 				<span className="device-tile-affordance">
-					{isOffline ? "Send later →" : "Send →"}
+					{isOffline ? m.devices.sendLater : m.devices.send}
 				</span>
 			)}
 
@@ -179,20 +182,20 @@ export function DeviceTile({
 						className="inline-form device-tile-confirm"
 						onClick={(e) => e.stopPropagation()}
 					>
-						<span className="small">Forget this device?</span>
+						<span className="small">{m.devices.forgetPrompt}</span>
 						<button
 							type="button"
 							className="btn btn--danger"
 							onClick={handleConfirmForget}
 						>
-							Forget
+							{m.devices.forgetConfirm}
 						</button>
 						<button
 							type="button"
 							className="btn btn--ghost"
 							onClick={() => setConfirmingForget(false)}
 						>
-							Cancel
+							{m.common.cancel}
 						</button>
 					</div>
 				) : (
@@ -200,7 +203,7 @@ export function DeviceTile({
 						<button
 							type="button"
 							className="btn btn--ghost"
-							aria-label="Device actions"
+							aria-label={m.devices.actions}
 							aria-expanded={menuOpen}
 							onClick={(e) => {
 								e.stopPropagation();
@@ -220,7 +223,7 @@ export function DeviceTile({
 									setConfirmingForget(true);
 								}}
 							>
-								Forget device
+								{m.devices.forget}
 							</button>
 						)}
 					</div>
@@ -228,7 +231,7 @@ export function DeviceTile({
 
 			{forgetError !== undefined && (
 				<span className="small error-text device-tile-error">
-					Couldn't forget this device. {forgetError}
+					{m.devices.forgetFailed(m.errors.detail(forgetError))}
 				</span>
 			)}
 
@@ -241,7 +244,7 @@ export function DeviceTile({
 						onOpenFolder(peer.key);
 					}}
 				>
-					Open folder
+					{m.devices.openFolder}
 				</button>
 			)}
 		</div>

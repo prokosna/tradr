@@ -4,13 +4,13 @@ Short, current, and edited in the same PR as the change it describes. History li
 
 ```yaml
 last_updated: 2026-12-31
-current_milestone: M10 (finishing)
+current_milestone: M10 done
 latest_release: v0.1.8 (draft, 2026-11-28)
 ```
 
 ## In flight
 
-M10: resuming transfers (#384) and the internal security review have landed; the UI in Japanese and English is next.
+Nothing. M10 landed: resuming transfers (#384), the internal security review, and the UI in Japanese and English. None of it is in a release yet.
 
 ## Device checks
 

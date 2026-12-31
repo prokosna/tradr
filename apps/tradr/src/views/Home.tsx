@@ -8,6 +8,7 @@ import {
 	type StagedFile,
 } from "../components/SendCard.js";
 import { SignInCard } from "../components/SignInCard.js";
+import { useMessages } from "../i18n/language.js";
 import { signedInNow } from "../signInState.js";
 import type {
 	DeliveryDto,
@@ -74,8 +75,10 @@ export function Home({
 	refreshError,
 	onRefresh,
 }: HomeProps) {
+	const m = useMessages();
 	const showSignIn = !signedInNow(signIn);
-	const devicesTitle = waitingFiles.length > 0 ? "Send to" : "Devices";
+	const devicesTitle =
+		waitingFiles.length > 0 ? m.devices.sendTo : m.devices.title;
 	const hasNoDevices = peers.length === 0 && offlineDevices.length === 0;
 
 	return (
@@ -101,31 +104,26 @@ export function Home({
 							onClick={onRefresh}
 							disabled={isRefreshing}
 						>
-							{isRefreshing ? "Checking…" : "Refresh"}
+							{isRefreshing ? m.devices.checking : m.devices.refresh}
 						</button>
 					)}
 				</div>
 
 				{refreshError ? (
 					<div>
-						<p className="small error-text">Couldn't check your devices.</p>
-						<p className="small muted">{refreshError}</p>
+						<p className="small error-text">{m.devices.refreshFailed}</p>
+						<p className="small muted">{m.errors.detail(refreshError)}</p>
 					</div>
 				) : null}
 
 				{showSignIn ? (
-					<p className="muted">
-						Your devices appear here once you're signed in.
-					</p>
+					<p className="muted">{m.devices.afterSignIn}</p>
 				) : hasNoDevices ? (
 					!hasLoadedPeersOnce ? (
-						<p className="muted">Looking for your devices…</p>
+						<p className="muted">{m.devices.looking}</p>
 					) : (
 						<div className="stack">
-							<p className="muted">
-								Devices signed in to your Google account appear here when
-								they're on the same network.
-							</p>
+							<p className="muted">{m.devices.none}</p>
 							<div>
 								<button
 									type="button"
@@ -134,7 +132,7 @@ export function Home({
 										window.location.hash = "#/settings";
 									}}
 								>
-									Add a device by address
+									{m.devices.addByAddress}
 								</button>
 							</div>
 						</div>

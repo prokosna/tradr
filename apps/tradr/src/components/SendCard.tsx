@@ -1,3 +1,4 @@
+import { useMessages } from "../i18n/language.js";
 import type { TransferProgressPayload } from "../types.js";
 
 export interface StagedFile {
@@ -41,21 +42,22 @@ export function SendCard({
 	onSelectFiles,
 	onClear,
 }: SendCardProps) {
+	const m = useMessages();
 	const hasWaiting = files.length > 0;
 
 	return (
 		<section className="card stack home-send">
-			<h2 className="card-title">Send files</h2>
+			<h2 className="card-title">{m.send.title}</h2>
 
 			{!hasWaiting && !isSending ? (
 				<div className="dropzone">
-					<p className="muted">Drop files here, or</p>
+					<p className="muted">{m.send.drop}</p>
 					<button
 						type="button"
 						className="btn btn--primary"
 						onClick={onSelectFiles}
 					>
-						Select files
+						{m.send.select}
 					</button>
 				</div>
 			) : (
@@ -80,16 +82,14 @@ export function SendCard({
 					</div>
 
 					<div className="row">
-						<span>
-							{files.length} {files.length === 1 ? "file" : "files"}
-						</span>
+						<span>{m.send.fileCount(files.length)}</span>
 						<button
 							type="button"
 							className="btn btn--ghost"
 							onClick={onClear}
 							disabled={isSending}
 						>
-							Clear
+							{m.common.clear}
 						</button>
 					</div>
 
@@ -97,8 +97,8 @@ export function SendCard({
 						<div className="stack">
 							<p>
 								{progress?.status === "preparing"
-									? `Preparing to send to ${activeSend.targetName}…`
-									: `Sending to ${activeSend.targetName}…`}
+									? m.send.preparing(activeSend.targetName)
+									: m.send.sending(activeSend.targetName)}
 							</p>
 							{progress && (
 								<div className="stack">
@@ -123,15 +123,15 @@ export function SendCard({
 							)}
 						</div>
 					) : (
-						<p className="muted">Choose a device to send to.</p>
+						<p className="muted">{m.send.choose}</p>
 					)}
 				</div>
 			)}
 
 			{error && (
 				<div className="stack">
-					<p className="error-text">Couldn't send.</p>
-					<p className="small muted">{error}</p>
+					<p className="error-text">{m.send.failed}</p>
+					<p className="small muted">{m.errors.detail(error)}</p>
 				</div>
 			)}
 		</section>

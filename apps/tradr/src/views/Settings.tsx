@@ -1,5 +1,6 @@
 import type { SignInUiState } from "../App.js";
 import { SwitchConfirm } from "../components/SwitchConfirm.js";
+import { type LanguageChoice, useLanguage } from "../i18n/language.js";
 import { Linking } from "../Linking.js";
 import type { BrokrStatusDto } from "../types.js";
 import { About } from "./About.js";
@@ -24,42 +25,43 @@ export function Settings({
 	onBack,
 	onBrokrStatusChange,
 }: SettingsProps) {
+	const { choice, setChoice, messages: m } = useLanguage();
 	return (
 		<div className="card stack">
 			<div className="page-header">
 				<button type="button" className="btn" onClick={onBack}>
-					Back
+					{m.common.back}
 				</button>
-				<h2>Settings</h2>
+				<h2>{m.settings.title}</h2>
 			</div>
 
 			<section className="settings-section">
-				<h2>Account</h2>
+				<h2>{m.settings.account}</h2>
 				{signIn.status === "signed_in" && (
 					<div className="stack">
 						<p>
 							{signIn.outcome.email
-								? `Signed in as ${signIn.outcome.email}`
-								: "Signed in with your Google account."}
+								? m.signIn.signedInAs(signIn.outcome.email)
+								: m.signIn.signedInUnknown}
 						</p>
 						<div>
 							<button type="button" className="btn" onClick={onSignIn}>
-								Sign in again
+								{m.signIn.again}
 							</button>
 						</div>
 					</div>
 				)}
 				{signIn.status === "signed_out" && (
 					<div className="stack">
-						<p>Not signed in.</p>
+						<p>{m.signIn.signedOutSentence}</p>
 						<div>
 							<button type="button" className="btn" onClick={onSignIn}>
-								Sign in with Google
+								{m.signIn.button}
 							</button>
 						</div>
 					</div>
 				)}
-				{signIn.status === "signing_in" && <p>Signing in with Google…</p>}
+				{signIn.status === "signing_in" && <p>{m.signIn.signingInGoogle}</p>}
 				{signIn.status === "confirm_switch" && (
 					<SwitchConfirm
 						pending={signIn}
@@ -69,11 +71,13 @@ export function Settings({
 				)}
 				{signIn.status === "failed" && (
 					<div className="stack">
-						<p>Not signed in.</p>
-						<p className="error-text">Sign-in failed: {signIn.message}</p>
+						<p>{m.signIn.signedOutSentence}</p>
+						<p className="error-text">
+							{m.signIn.failed(m.errors.detail(signIn.message))}
+						</p>
 						<div>
 							<button type="button" className="btn" onClick={onSignIn}>
-								Try again
+								{m.signIn.retry}
 							</button>
 						</div>
 					</div>
@@ -81,28 +85,42 @@ export function Settings({
 			</section>
 
 			<section className="settings-section">
-				<h2>Linked accounts</h2>
+				<h2>{m.settings.links}</h2>
 				<Linking />
 			</section>
 
 			<section className="settings-section">
-				<h2>Add a device by address</h2>
+				<h2>{m.settings.staticPeers}</h2>
 				<StaticPeers />
 			</section>
 
 			<section className="settings-section">
-				<h2>Deliver when a device is offline</h2>
+				<h2>{m.settings.brokr}</h2>
 				<BrokrSettings onStatusChange={onBrokrStatusChange} />
 			</section>
 
 			<section className="settings-section">
-				<h2>About this device</h2>
+				<h2 id="language-heading">{m.settings.language}</h2>
+				<select
+					className="input"
+					aria-labelledby="language-heading"
+					value={choice}
+					onChange={(e) => setChoice(e.target.value as LanguageChoice)}
+				>
+					<option value="system">{m.settings.languageSystem}</option>
+					<option value="en">English</option>
+					<option value="ja">日本語</option>
+				</select>
+			</section>
+
+			<section className="settings-section">
+				<h2>{m.settings.about}</h2>
 				<About />
 			</section>
 
 			<section className="settings-section">
 				<details>
-					<summary>Advanced</summary>
+					<summary>{m.settings.advanced}</summary>
 					<Advanced signedIn={signIn.status === "signed_in"} />
 				</details>
 			</section>

@@ -16,7 +16,7 @@ Deployment: **private**, meaning one person's four devices (Android, Windows, Li
 | M7 | BLE | built 2026-09-14, never used, **removed 2026-11-27** ([ADR-0028](adr/0028-ble-removed.md)) |
 | M8 | Usable UI ([12](12-user-interface.md)) + CLI | in use; feature-complete for a self-beta |
 | M9 | Brokr, cut down to Deferred Delivery ([13](13-deferred-delivery.md)) | built; checked by daily use |
-| M10 | Finishing: internal security review, i18n (ja/en), exhaustive resume tests | todo |
+| M10 | Finishing: internal security review, i18n (ja/en), exhaustive resume tests | done 2026-12-31 |
 
 Not built and not scheduled: Phase 3 path race, Phase 5 mid-transfer switching, `wifi-direct`, holepunch/relay, Brokr presence, Sharing Shortcuts, `Watch`, drag-out, a QR scanner (`WI-M6-009`), hardware-backed keys, 24 h silent renewal, ephemeral nearby mode.
 

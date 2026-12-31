@@ -28,14 +28,41 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
+// The webview picks the language (docs/12) and names it in `ui-language`.
+#[cfg(desktop)]
+fn tray_labels(language: &str) -> (&'static str, &'static str) {
+    match language {
+        "ja" => ("Tradr を表示", "終了"),
+        _ => ("Show Tradr", "Quit"),
+    }
+}
+
 #[cfg(desktop)]
 fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri::Listener;
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-    let show_item = MenuItem::with_id(app, "show", "Show Tradr", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let (show_label, quit_label) = tray_labels("en");
+    let show_item = MenuItem::with_id(app, "show", show_label, true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+    app.listen("ui-language", move |event| {
+        let language = match serde_json::from_str::<String>(event.payload()) {
+            Ok(language) => language,
+            Err(err) => {
+                eprintln!("tray: the UI named no language: {err}");
+                return;
+            }
+        };
+        let (show_label, quit_label) = tray_labels(&language);
+        for (item, label) in [(&show_item, show_label), (&quit_item, quit_label)] {
+            if let Err(err) = item.set_text(label) {
+                eprintln!("tray: failed to relabel the menu: {err}");
+            }
+        }
+    });
 
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)

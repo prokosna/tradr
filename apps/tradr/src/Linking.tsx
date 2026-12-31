@@ -8,6 +8,8 @@ import {
 	useRef,
 	useState,
 } from "react";
+import type { Messages } from "./i18n/en.js";
+import { useLanguage, useMessages } from "./i18n/language.js";
 import type {
 	LinkDto,
 	LinkInviteDto,
@@ -47,16 +49,14 @@ type ReplyState =
 	| { status: "done"; outcome: LinkReplyDto }
 	| { status: "error"; message: string };
 
-function declineReasonText(reason: string | null): string {
+function declineReasonText(reason: string | null, m: Messages): string {
 	switch (reason) {
-		case "user-declined":
-			return "They declined.";
 		case "invite-expired":
-			return "The code expired before they answered.";
+			return m.linking.declinedExpired;
 		case "verification-failed":
-			return "Their device couldn't confirm this device's sign-in.";
+			return m.linking.declinedUnverified;
 		default:
-			return "They declined.";
+			return m.linking.declined;
 	}
 }
 
@@ -86,6 +86,7 @@ function TwelveWords({ words }: { words: string[] }) {
 }
 
 function LinkReplier({ onLinked }: { onLinked: () => void }) {
+	const m = useMessages();
 	const [state, setState] = useState<ReplyState>({ status: "idle" });
 	const [blobText, setBlobText] = useState("");
 
@@ -137,13 +138,13 @@ function LinkReplier({ onLinked }: { onLinked: () => void }) {
 
 	return (
 		<div className="stack">
-			<h3>Join with a code</h3>
+			<h3>{m.linking.joinTitle}</h3>
 			<label className="field">
-				<span className="small">Paste a code from another account</span>
+				<span className="small">{m.linking.pasteCode}</span>
 				<textarea
 					rows={4}
 					className="input"
-					placeholder="Paste a code from another account"
+					placeholder={m.linking.pasteCode}
 					value={blobText}
 					onChange={handleBlobChange}
 					disabled={
@@ -162,20 +163,17 @@ function LinkReplier({ onLinked }: { onLinked: () => void }) {
 						state.status === "replying"
 					}
 				>
-					{state.status === "previewing" ? "Checking…" : "Check code"}
+					{state.status === "previewing"
+						? m.linking.checking
+						: m.linking.checkCode}
 				</button>
 			</div>
 			{pause && (
 				<div className="stack">
-					<p className="small muted">
-						Check these words match the other device's screen
-					</p>
+					<p className="small muted">{m.linking.wordsOtherScreen}</p>
 					<TwelveWords words={pause.peer_fingerprint} />
 					{pause.expired && (
-						<p className="error-text">
-							This code looks expired by this device's clock; the other side
-							will probably refuse it.
-						</p>
+						<p className="error-text">{m.linking.looksExpired}</p>
 					)}
 					{state.status === "previewed" && (
 						<div>
@@ -184,37 +182,40 @@ function LinkReplier({ onLinked }: { onLinked: () => void }) {
 								className="btn btn--primary"
 								onClick={handleSendReply}
 							>
-								Link accounts
+								{m.linking.linkAccounts}
 							</button>
 						</div>
 					)}
-					{state.status === "replying" && <p className="muted">Linking…</p>}
+					{state.status === "replying" && (
+						<p className="muted">{m.linking.linking}</p>
+					)}
 				</div>
 			)}
 			{state.status === "done" && (
 				<div className="stack">
 					{state.outcome.linked ? (
-						<p className="success-text">Linked.</p>
+						<p className="success-text">{m.linking.linked}</p>
 					) : (
 						<p className="error-text">
-							{declineReasonText(state.outcome.decline_reason)}
+							{declineReasonText(state.outcome.decline_reason, m)}
 						</p>
 					)}
 				</div>
 			)}
 			{state.status === "error" && (
-				<p className="error-text">{state.message}</p>
+				<p className="error-text">{m.errors.alone(state.message)}</p>
 			)}
 		</div>
 	);
 }
 
 export function Linking() {
+	const { messages: m, locale } = useLanguage();
 	const [inviteState, setInviteState] = useState<InviteState>({
 		status: "idle",
 	});
 	const [copyStatus, setCopyStatus] = useState<"idle" | "copied">("idle");
-	const [copyError, setCopyError] = useState<string | null>(null);
+	const [copyFailed, setCopyFailed] = useState(false);
 	const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	const [proposalState, setProposalState] = useState<ProposalState>({
@@ -289,7 +290,7 @@ export function Linking() {
 	const handleOpenInvite = useCallback(() => {
 		setInviteState({ status: "loading" });
 		setCopyStatus("idle");
-		setCopyError(null);
+		setCopyFailed(false);
 		invoke<LinkInviteDto>("plugin:tradr|open_link_invite")
 			.then((invite) => {
 				setInviteState({ status: "loaded", invite });
@@ -301,9 +302,9 @@ export function Linking() {
 
 	const handleCopyCode = useCallback(() => {
 		if (inviteState.status !== "loaded") return;
-		setCopyError(null);
+		setCopyFailed(false);
 		if (!navigator.clipboard?.writeText) {
-			setCopyError("Couldn't copy. Select the code and copy it.");
+			setCopyFailed(true);
 			return;
 		}
 		try {
@@ -319,10 +320,10 @@ export function Linking() {
 					}, 2000);
 				})
 				.catch(() => {
-					setCopyError("Couldn't copy. Select the code and copy it.");
+					setCopyFailed(true);
 				});
 		} catch {
-			setCopyError("Couldn't copy. Select the code and copy it.");
+			setCopyFailed(true);
 		}
 	}, [inviteState]);
 
@@ -404,12 +405,12 @@ export function Linking() {
 						disabled={inviteState.status === "loading"}
 					>
 						{inviteState.status === "loading"
-							? "Inviting…"
-							: "Invite another account"}
+							? m.linking.inviting
+							: m.linking.invite}
 					</button>
 				</div>
 				{inviteState.status === "error" && (
-					<p className="error-text">{inviteState.message}</p>
+					<p className="error-text">{m.errors.alone(inviteState.message)}</p>
 				)}
 				{inviteState.status === "loaded" && (
 					<div className="stack">
@@ -422,15 +423,10 @@ export function Linking() {
 									size={320}
 								/>
 							) : (
-								<p className="muted">
-									This invite is too large for a QR code and must be handed over
-									by pasting the code below.
-								</p>
+								<p className="muted">{m.linking.tooLargeForQr}</p>
 							)}
 						</div>
-						<p className="muted">
-							Scan this on the other device, or copy the code and send it.
-						</p>
+						<p className="muted">{m.linking.scanOrCopy}</p>
 						<div className="code-box">
 							<textarea
 								readOnly
@@ -440,20 +436,20 @@ export function Linking() {
 							/>
 							<div>
 								<button type="button" className="btn" onClick={handleCopyCode}>
-									{copyStatus === "copied" ? "Copied" : "Copy code"}
+									{copyStatus === "copied"
+										? m.common.copied
+										: m.linking.copyCode}
 								</button>
 							</div>
-							{copyError && <p className="error-text">{copyError}</p>}
+							{copyFailed && (
+								<p className="error-text">{m.linking.copyFailed}</p>
+							)}
 						</div>
 						<div className="stack">
-							<p className="small muted">
-								Check these words match on the other device
-							</p>
+							<p className="small muted">{m.linking.wordsOther}</p>
 							<TwelveWords words={inviteState.invite.fingerprint} />
 						</div>
-						<p className="small muted">
-							This invite works once and expires in five minutes.
-						</p>
+						<p className="small muted">{m.linking.inviteOnce}</p>
 					</div>
 				)}
 			</div>
@@ -464,13 +460,12 @@ export function Linking() {
 				proposalState.status === "answering") && (
 				<div className="card stack">
 					<h3 className="card-title">
-						{proposalState.proposal.peer_label || "Another account"} wants to
-						link
+						{m.linking.proposal(
+							proposalState.proposal.peer_label || m.linking.anotherAccount,
+						)}
 					</h3>
 					<div className="stack">
-						<p className="small muted">
-							Check these words match on their screen
-						</p>
+						<p className="small muted">{m.linking.wordsTheirs}</p>
 						<TwelveWords words={proposalState.proposal.peer_fingerprint} />
 					</div>
 					<div className="row">
@@ -480,7 +475,9 @@ export function Linking() {
 							onClick={handleApprove}
 							disabled={proposalState.status === "answering"}
 						>
-							{proposalState.status === "answering" ? "Linking…" : "Link"}
+							{proposalState.status === "answering"
+								? m.linking.linking
+								: m.linking.link}
 						</button>
 						<button
 							type="button"
@@ -488,28 +485,30 @@ export function Linking() {
 							onClick={handleDecline}
 							disabled={proposalState.status === "answering"}
 						>
-							{proposalState.status === "answering" ? "Declining…" : "Decline"}
+							{proposalState.status === "answering"
+								? m.linking.declining
+								: m.linking.decline}
 						</button>
 					</div>
 				</div>
 			)}
 			{proposalState.status === "error" && (
-				<p className="error-text">{proposalState.message}</p>
+				<p className="error-text">{m.errors.alone(proposalState.message)}</p>
 			)}
 
 			<div className="stack">
 				{removeState.status === "error" && (
-					<p className="error-text">{removeState.message}</p>
+					<p className="error-text">{m.errors.alone(removeState.message)}</p>
 				)}
 				{linksState.status === "loading" && (
-					<p className="muted">Loading links…</p>
+					<p className="muted">{m.linking.loading}</p>
 				)}
 				{linksState.status === "error" && (
-					<p className="error-text">{linksState.message}</p>
+					<p className="error-text">{m.errors.alone(linksState.message)}</p>
 				)}
 				{linksState.status === "loaded" &&
 					(linksState.links.length === 0 ? (
-						<p className="muted">No accounts linked.</p>
+						<p className="muted">{m.linking.none}</p>
 					) : (
 						<div className="list">
 							{linksState.links.map((link) => {
@@ -520,14 +519,17 @@ export function Linking() {
 								return (
 									<div key={link.link_id} className="link-item">
 										<div className="row">
-											<strong>{link.peer_label || "Linked account"}</strong>
+											<strong>
+												{link.peer_label || m.linking.linkedAccount}
+											</strong>
 											<span className="small muted">
-												linked on{" "}
-												{link.created_at
-													? new Date(
-															link.created_at * 1000,
-														).toLocaleDateString()
-													: "-"}
+												{m.linking.linkedOn(
+													link.created_at
+														? new Date(
+																link.created_at * 1000,
+															).toLocaleDateString(locale)
+														: "-",
+												)}
 											</span>
 										</div>
 										<div>
@@ -542,10 +544,12 @@ export function Linking() {
 														)
 													}
 												/>
-												Let this account's devices open and change my folder
+												{m.linking.fullAccess}
 											</label>
 											{toggleError && (
-												<p className="error-text small">{toggleError}</p>
+												<p className="error-text small">
+													{m.errors.alone(toggleError)}
+												</p>
 											)}
 										</div>
 										<div className="row">
@@ -555,11 +559,9 @@ export function Linking() {
 												onClick={() => handleRemove(link.link_id)}
 												disabled={isRemoving}
 											>
-												{isRemoving ? "Removing…" : "Remove"}
+												{isRemoving ? m.common.removing : m.common.remove}
 											</button>
-											<span className="small muted">
-												Files already handed over cannot be recalled.
-											</span>
+											<span className="small muted">{m.linking.noRecall}</span>
 										</div>
 									</div>
 								);
