@@ -14,7 +14,7 @@ UI layout and flows are in [12](12-user-interface.md).
 
 - `ShareTargetActivity` (dialog theme) handles `SEND` and `SEND_MULTIPLE` for `*/*`.
 - Only `content://` URIs of **other apps' providers** are taken. A `file://` URI or one of Tradr's own providers would let another app pick out Tradr's private files.
-- Files are handed to the app in memory, never as extras on `MainActivity`, which any app can start. A share fills the tray and never sends by itself.
+- Files are handed to the app in memory, never as extras on `MainActivity`, which any app can start. The front end asks for them (`take_shared_files`) once it is listening, because a share often starts the app. A share fills the tray and never sends by itself.
 - **A `content://` URI is never handed to Rust.** While the Activity is alive, Kotlin opens a `ParcelFileDescriptor`, detaches it and passes the fd. Rust adopts it once as a single-file root in `tradr-vfs` ([ADR-0023](adr/0023-one-unsafe-call-adopts-an-android-descriptor.md)), identified by an opaque registry id.
 - A descriptor that cannot be read at an offset (`statSize < 0`, i.e. a pipe) is copied to `cache/shared_incoming/<unique>/<display name>`. Copying stops before free space falls below 256 MB. Copies are swept on the next plugin start.
 - The filename comes from `COLUMN_DISPLAY_NAME`, not from the URI.

@@ -63,7 +63,7 @@ Plain HTTP inside the tailnet. Put TLS in front with a reverse proxy or `tailsca
 - Addressing policy: sender and recipient must share an `account_tag` (`BLAKE3(account_id || salt bytes)`) or a `link_tag` (`BLAKE3(link_secret)`).
 - Limits: `BROKR_DELIVERY_TTL_DAYS` (default 30). `BROKR_DELIVERY_MAX_BYTES` and `BROKR_STORAGE_MAX_BYTES` have **no default**. There is also a per-sender cap on waiting deliveries. Uploads in progress count towards every limit.
 - One session per device: registering ends the earlier one. Unused challenges expire and are capped in number.
-- Expiry sweep at start and hourly, which also removes bodies no row names. No Device IDs in logs. Losing the DB loses only what was waiting.
+- Expiry sweep at start and hourly. Bodies no row names are removed at start only, since an upload in progress has no row yet. No Device IDs in logs. Losing the DB loses only what was waiting.
 
 ### Running it
 

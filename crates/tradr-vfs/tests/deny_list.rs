@@ -257,6 +257,7 @@ async fn a_spelling_a_filesystem_folds_onto_a_denied_name_is_denied() {
     for path in [
         ".\u{17f}\u{17f}h/config",
         ".\u{df}h/config",
+        ".\u{1e9e}h/config",
         ".\u{212a}ube/config",
         "server.\u{212a}EY",
         ".s\u{200d}sh/config",
@@ -339,5 +340,35 @@ mod windows_names {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn a_short_name_does_not_reach_staging_or_the_parent_of_a_denied_entry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (parent, file) in [(".tradr-partial", "x.bin"), (".docker", "config.json")] {
+            std::fs::create_dir(dir.path().join(parent)).expect("mkdir");
+            std::fs::write(dir.path().join(parent).join(file), b"SECRET").expect("write");
+        }
+        let (vfs, root) = rooted(dir.path());
+        if !dir.path().join("DOCKER~1").exists() {
+            eprintln!("this volume keeps no 8.3 names");
+            return;
+        }
+        assert!(vfs.list(root, &rel("TRADR-~1")).await.is_err());
+        assert!(vfs.open_read(root, &rel("TRADR-~1/x.bin")).await.is_err());
+        assert!(vfs.open_write(root, &rel("TRADR-~1/new")).await.is_err());
+        assert!(vfs.create_dir(root, &rel("TRADR-~1/new")).await.is_err());
+        assert!(
+            vfs.open_read(root, &rel("DOCKER~1/config.json"))
+                .await
+                .is_err()
+        );
+        assert!(
+            vfs.rename(root, &rel("DOCKER~1"), &rel("moved"))
+                .await
+                .is_err()
+        );
+        let listed = vfs.list(root, &rel("DOCKER~1")).await.expect("list");
+        assert!(listed.is_empty(), "a denied entry was listed");
     }
 }

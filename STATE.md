@@ -28,6 +28,7 @@ Product:
 - An empty file is refused, and refuses the whole transfer it is in.
 - A failed transfer is resumed by sending again; nothing retries it unasked, and the sender's half does not outlive the app.
 - Hardware-backed keys (Keystore, Secure Enclave, TPM). Blocked on `backing()` being one value for two keys, and `KeyStore` would need to become async (a Keystore sign is an IPC).
+- Android: Back on the first screen ends the whole process, so receiving stops until the app is opened again (seen on an Android 15 emulator).
 
 Tech debt:
 - An `ItemComplete` lost on the way makes a resend place `name (2)`.

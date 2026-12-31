@@ -64,6 +64,7 @@ pub struct AndroidPluginHandle<R: Runtime>(pub PluginHandle<R>);
 pub fn demonstrate_bidirectional_calls<R: Runtime, C: serde::de::DeserializeOwned>(
     api: PluginApi<R, C>,
     adopted: Arc<tradr_app::adopted::AdoptedFiles>,
+    shared: Arc<tradr_app::share::SharedFiles>,
 ) -> Result<PluginHandle<R>, Box<dyn std::error::Error>> {
     let handle: PluginHandle<R> = api.register_android_plugin(PLUGIN_PACKAGE, PLUGIN_CLASS)?;
 
@@ -105,7 +106,8 @@ pub fn demonstrate_bidirectional_calls<R: Runtime, C: serde::de::DeserializeOwne
             crate::android_fd::adopt_detached_fd,
         );
         println!("share-intent: files_count={}", share.files.len());
-        if let Err(e) = app_handle.emit("share-intent", &share) {
+        shared.add(share.files);
+        if let Err(e) = app_handle.emit("share-intent", ()) {
             eprintln!("emit share-intent event failed: {e}");
         }
         Ok(())

@@ -12,10 +12,10 @@ use common::{
 };
 use futures_util::stream;
 use tradr_app::brokr::{
-    BrokrApi, BrokrError, BrokrFuture, BrokrInfo, ByteStream, Challenge, CollectContext, Collector,
-    CollectorParts, CollectorStatus, DeliveryId, InboxEntry, JoinToken, LinkView, OutboxEntry,
-    PlacedDeliveries, RegisterRequest, Session, ensure_session, load_session, registration_scope,
-    run_pass, save_join_token, save_session,
+    BrokrApi, BrokrError, BrokrFuture, BrokrInfo, ByteStream, Challenge, CollectContext,
+    CollectReport, Collector, CollectorParts, CollectorStatus, DeliveryId, InboxEntry, JoinToken,
+    LinkView, OutboxEntry, PlacedDeliveries, RegisterRequest, Session, ensure_session,
+    load_session, registration_scope, run_pass, save_join_token, save_session,
 };
 use tradr_app::peer_trust::PeerTrust;
 use tradr_core::{
@@ -411,7 +411,8 @@ async fn run_pass_reregisters_once_after_unauthorized_and_succeeds() {
         placed: &placed,
     };
 
-    let report = run_pass(&api, &secrets, &recipient_store, &[], &ctx)
+    let mut report = CollectReport::default();
+    run_pass(&api, &secrets, &recipient_store, &[], &ctx, &mut report)
         .await
         .expect("run_pass");
     assert_eq!(report.delivered, 1);
@@ -466,7 +467,15 @@ async fn second_unauthorized_after_reregistering_is_error_not_loop() {
         placed: &placed,
     };
 
-    let result = run_pass(&api, &secrets, &recipient_store, &[], &ctx).await;
+    let result = run_pass(
+        &api,
+        &secrets,
+        &recipient_store,
+        &[],
+        &ctx,
+        &mut CollectReport::default(),
+    )
+    .await;
     assert!(matches!(result, Err(BrokrError::Unauthorized)));
     assert_eq!(api.registrations_count(), 1);
 }

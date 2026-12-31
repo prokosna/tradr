@@ -807,6 +807,14 @@ pub async fn pick_files_to_send<R: tauri::Runtime>(
     }
 }
 
+/// Hands the front end the files other apps shared since it last asked.
+#[tauri::command]
+pub fn take_shared_files(
+    shared: tauri::State<'_, Arc<tradr_app::share::SharedFiles>>,
+) -> Vec<SharedFilePayload> {
+    shared.take()
+}
+
 /// Whether the Android receive service is keeping this process alive, and why not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiveServiceStatus {

@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tradr_identity::AccountId;
 
-use crate::atomic::{Access, write_atomic_with};
+use crate::atomic::write_atomic;
 use crate::sign_in::{SignInState, VerifiedSignIn};
 
 // Never holds an email: the issuer and subject are all that identify an account.
@@ -82,7 +82,7 @@ pub fn keep_account_of_record(path: &Path, account: &AccountId) -> Result<(), St
         sub: account.sub().to_string(),
     };
     let json = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
-    write_atomic_with(path, &json, Access::OwnerOnly).map_err(|e| {
+    write_atomic(path, &json).map_err(|e| {
         format!(
             "could not keep the account record at {}: {e}",
             path.display()

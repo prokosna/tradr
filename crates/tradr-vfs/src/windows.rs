@@ -13,8 +13,8 @@ use tradr_core::{
 };
 
 use crate::sanitization::{
-    check_deny_list, check_deny_list_rename, check_deny_list_write, is_denied_for_write,
-    is_windows_reserved, partial_root_rel_path,
+    check_deny_list, check_deny_list_rename, check_deny_list_write, gives_away, is_denied,
+    is_denied_for_write, is_windows_reserved, partial_root_rel_path,
 };
 use crate::send_source::PrivateDir;
 
@@ -60,8 +60,26 @@ fn check_component(component: &str) -> Result<(), VfsError> {
     Ok(())
 }
 
-// An 8.3 short name reaches an entry under a name the caller's own deny check never saw.
-fn check_real_path(root: &RootEntry, path: &Path, asked: &[&str]) -> Result<(), VfsError> {
+fn as_strs(names: &[String]) -> Vec<&str> {
+    names.iter().map(String::as_str).collect()
+}
+
+// An 8.3 short name reaches an entry under a name the caller's own deny check never saw. Only
+// a path asked for by its real names can be this device's own staging.
+fn check_real_names(real: &[&str], asked: &[&str]) -> Result<(), VfsError> {
+    let as_asked = real.len() == asked.len()
+        && real
+            .iter()
+            .zip(asked)
+            .all(|(real, asked)| real.eq_ignore_ascii_case(asked));
+    if !as_asked && is_denied(real) {
+        return Err(VfsError::DenyListed);
+    }
+    Ok(())
+}
+
+// Answers the names the filesystem itself gives the path.
+fn check_real_path(root: &RootEntry, path: &Path, asked: &[&str]) -> Result<Vec<String>, VfsError> {
     let real = path.canonicalize().map_err(map_io_err)?;
     let inside = real
         .strip_prefix(&root.canonical_path)
@@ -70,19 +88,14 @@ fn check_real_path(root: &RootEntry, path: &Path, asked: &[&str]) -> Result<(), 
         .components()
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect();
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let as_asked = names.len() == asked.len()
-        && names
-            .iter()
-            .zip(asked)
-            .all(|(real, asked)| real.eq_ignore_ascii_case(asked));
-    if !as_asked && is_denied_for_write(&names) {
-        return Err(VfsError::DenyListed);
-    }
-    Ok(())
+    check_real_names(&as_strs(&names), asked)?;
+    Ok(names)
 }
 
-fn resolve_components(root: &RootEntry, components: &[&str]) -> Result<PathBuf, VfsError> {
+fn resolve_components(
+    root: &RootEntry,
+    components: &[&str],
+) -> Result<(PathBuf, Vec<String>), VfsError> {
     let mut path = root.canonical_path.clone();
     for comp in components {
         check_component(comp)?;
@@ -92,25 +105,29 @@ fn resolve_components(root: &RootEntry, components: &[&str]) -> Result<PathBuf, 
             return Err(VfsError::UnsupportedEntry);
         }
     }
-    if !components.is_empty() {
-        check_real_path(root, &path, components)?;
-    }
-    Ok(path)
+    let real = if components.is_empty() {
+        Vec::new()
+    } else {
+        check_real_path(root, &path, components)?
+    };
+    Ok((path, real))
 }
 
 fn resolve_path(root: &RootEntry, at: &RelPath) -> Result<PathBuf, VfsError> {
     let components: Vec<&str> = at.components().collect();
-    resolve_components(root, &components)
+    resolve_components(root, &components).map(|(path, _)| path)
 }
 
 // The target itself may be absent; one that exists has to be what it is called.
 fn resolve_target(root: &RootEntry, target: &str, parents: &[&str]) -> Result<PathBuf, VfsError> {
-    let path = resolve_components(root, parents)?.join(target);
+    let (parent, real_parents) = resolve_components(root, parents)?;
+    let path = parent.join(target);
     check_component(target)?;
+    let asked = [parents, &[target]].concat();
+    check_real_names(&[&as_strs(&real_parents)[..], &[target]].concat(), &asked)?;
     match std::fs::symlink_metadata(&path) {
         Ok(meta) => {
             check_stat_kind(&meta)?;
-            let asked = [parents, &[target]].concat();
             check_real_path(root, &path, &asked)?;
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -207,6 +224,7 @@ fn create_dir_sync(root: &RootEntry, at: &RelPath) -> Result<(), VfsError> {
 
     let mut current_path = root.canonical_path.clone();
     let mut walked = Vec::new();
+    let mut real: Vec<String> = Vec::new();
     for comp in at.components() {
         check_component(comp)?;
         current_path.push(comp);
@@ -220,9 +238,11 @@ fn create_dir_sync(root: &RootEntry, at: &RelPath) -> Result<(), VfsError> {
                 if !meta.is_dir() {
                     return Err(VfsError::WrongKind);
                 }
-                check_real_path(root, &current_path, &walked)?;
+                real = check_real_path(root, &current_path, &walked)?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                real.push(comp.to_string());
+                check_real_names(&as_strs(&real), &walked)?;
                 std::fs::create_dir_all(&current_path).map_err(map_io_err)?;
             }
             Err(e) => return Err(map_io_err(e)),
@@ -274,7 +294,11 @@ fn rename_internal(
         return Err(VfsError::WrongKind);
     }
 
-    let from_path = resolve_path(root, from)?;
+    let from_components: Vec<&str> = from.components().collect();
+    let (from_path, from_real) = resolve_components(root, &from_components)?;
+    if gives_away(&as_strs(&from_real)) {
+        return Err(VfsError::DenyListed);
+    }
 
     let to_components: Vec<&str> = to.components().collect();
     let (to_target, to_parents) = match to_components.split_last() {
@@ -290,7 +314,12 @@ fn rename_internal(
     }
 
     check_component(to_target)?;
-    let to_path = resolve_components(root, to_parents)?.join(to_target);
+    let (to_parent, real_parents) = resolve_components(root, to_parents)?;
+    check_real_names(
+        &[&as_strs(&real_parents)[..], &[to_target]].concat(),
+        &to_components,
+    )?;
+    let to_path = to_parent.join(to_target);
 
     match mode {
         RenameMode::Replace => {
@@ -317,7 +346,8 @@ fn rename_sync(root: &RootEntry, from: &RelPath, to: &RelPath) -> Result<(), Vfs
 }
 
 fn list_dir_sync(root: &RootEntry, at: &RelPath) -> Result<Vec<DirEntry>, VfsError> {
-    let path = resolve_path(root, at)?;
+    let asked: Vec<&str> = at.components().collect();
+    let (path, real) = resolve_components(root, &asked)?;
     let meta = std::fs::symlink_metadata(&path).map_err(map_io_err)?;
     let kind = check_stat_kind(&meta)?;
     if kind != EntryKind::Directory {
@@ -325,7 +355,7 @@ fn list_dir_sync(root: &RootEntry, at: &RelPath) -> Result<Vec<DirEntry>, VfsErr
     }
 
     let mut entries = Vec::new();
-    let parent_components: Vec<&str> = at.components().collect();
+    let parent_components = as_strs(&real);
 
     let read_dir = std::fs::read_dir(&path).map_err(map_io_err)?;
     for entry_res in read_dir {

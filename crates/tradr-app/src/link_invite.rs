@@ -103,6 +103,8 @@ struct Inner {
     open: Option<Invite>,
     // Set from the moment a reply takes the invite until its exchange ends.
     serving: bool,
+    // Set by `close` while an exchange is served, so that one ends as declined.
+    closed: bool,
     pending: Option<Parked>,
 }
 
@@ -153,6 +155,7 @@ impl LinkInviteState {
         let mut inner = self.lock();
         inner.open = None;
         inner.pending = None;
+        inner.closed = true;
     }
 
     // Takes the invite to serve one reply, but only when the window holds
@@ -163,6 +166,7 @@ impl LinkInviteState {
         let mut inner = self.lock();
         let invite = inner.open.take_if(|open| open.invite_id() == id)?;
         inner.serving = true;
+        inner.closed = false;
         Some(Serving {
             window: self,
             invite,
@@ -170,11 +174,25 @@ impl LinkInviteState {
     }
 
     // Parks `proposal` and a fresh channel for a person's decision on it.
-    // `serving` keeps this the only exchange that can.
-    fn park(&self, proposal: LinkProposalDto) -> oneshot::Receiver<LinkDecision> {
+    // `serving` keeps this the only exchange that can. `None` once closed.
+    fn park(&self, proposal: LinkProposalDto) -> Option<oneshot::Receiver<LinkDecision>> {
+        let mut inner = self.lock();
+        if inner.closed {
+            return None;
+        }
         let (sender, receiver) = oneshot::channel();
-        self.lock().pending = Some(Parked { proposal, sender });
-        receiver
+        inner.pending = Some(Parked { proposal, sender });
+        Some(receiver)
+    }
+
+    // Runs `record` unless the window was closed. The lock is held across it,
+    // so a `close` comes either before the Link exists or after it is there.
+    fn unless_closed(&self, record: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let inner = self.lock();
+        if inner.closed {
+            return Err("the invite was withdrawn".to_string());
+        }
+        record()
     }
 
     /// The proposal currently waiting on a person, if any.
@@ -305,7 +323,9 @@ impl LinkStreamService for LinkService {
                     // Parked before announced: an answer may arrive during
                     // the announce call itself, and the window's lock is
                     // never held while it runs.
-                    let receiver = invites_for_decide.park(dto.clone());
+                    let Some(receiver) = invites_for_decide.park(dto.clone()) else {
+                        return LinkDecision::Decline;
+                    };
                     if let Err(e) = sink.announce(&dto) {
                         eprintln!("link proposal announce failed: {e}");
                     }
@@ -319,14 +339,17 @@ impl LinkStreamService for LinkService {
 
             let registry = self.parts.registry.clone();
             let secrets = self.parts.secrets.clone();
+            let invites_for_record = self.invites.clone();
             let record = move |link: Link, secret: LinkSecret| -> Result<(), String> {
                 let registry = registry?;
                 let secrets = secrets?;
-                registry
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .add(link, &secret, secrets.as_ref())
-                    .map_err(|e| e.to_string())
+                invites_for_record.unless_closed(|| {
+                    registry
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .add(link, &secret, secrets.as_ref())
+                        .map_err(|e| e.to_string())
+                })
             };
 
             serve_link_reply(

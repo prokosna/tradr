@@ -327,3 +327,29 @@ fn concurrent_records_leave_distinct_ids() {
     ids.sort_unstable();
     assert_eq!(ids, vec![1, 2, 3, 4, 5, 6, 7, 8]);
 }
+
+// The history names files, devices and accounts, which other users of this computer may not read.
+#[cfg(unix)]
+#[test]
+fn only_this_user_may_read_the_history() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("create temp dir");
+    ReceivedHistory::new(dir.path())
+        .record(vec![NewReceived {
+            path: "first.txt".to_string(),
+            device_id: "dev-1".to_string(),
+            device_name: None,
+            received_at: 100,
+            how: ReceivedHow::Sent,
+        }])
+        .expect("record");
+
+    let mut files = 0;
+    for entry in std::fs::read_dir(dir.path()).expect("read dir") {
+        let mode = entry.and_then(|e| e.metadata()).expect("metadata");
+        assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+        files += 1;
+    }
+    assert_eq!(files, 1);
+}

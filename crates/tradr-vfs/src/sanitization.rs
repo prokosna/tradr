@@ -64,6 +64,8 @@ fn fold(component: &str) -> String {
     component
         .chars()
         .filter(|c| !is_ignorable(*c))
+        // The first pass is for the capital sharp s, which is its own upper case.
+        .flat_map(char::to_lowercase)
         .flat_map(char::to_uppercase)
         .flat_map(char::to_lowercase)
         .collect()
@@ -134,13 +136,10 @@ pub fn is_staging_area(at: &RelPath) -> bool {
         .is_some_and(|first| fold(first) == PARTIAL_ROOT)
 }
 
-/// Validates a rename: both names against the deny list, and that `from` does not hold a denied
-/// entry only by its own name, as `.docker` does for `config.json`.
-pub fn check_deny_list_rename(from: &RelPath, to: &RelPath) -> Result<(), VfsError> {
-    check_deny_list_write(from)?;
-    check_deny_list(to)?;
-    let folded: Vec<String> = from.components().map(fold).collect();
-    let gives_away = DENY_PATTERNS.iter().any(|pattern| {
+/// Whether an entry holds a denied one only by its own name, as `.docker` does for `config.json`.
+pub(crate) fn gives_away(components: &[&str]) -> bool {
+    let folded: Vec<String> = components.iter().map(|c| fold(c)).collect();
+    DENY_PATTERNS.iter().any(|pattern| {
         (1..pattern.len()).any(|held| {
             folded.len() >= held
                 && pattern
@@ -149,8 +148,15 @@ pub fn check_deny_list_rename(from: &RelPath, to: &RelPath) -> Result<(), VfsErr
                     .take(held)
                     .all(|(part, comp)| part_matches(part, comp))
         })
-    });
-    if gives_away {
+    })
+}
+
+/// Validates a rename: both names against the deny list, and that moving `from` would not
+/// carry a denied entry to an allowed name.
+pub fn check_deny_list_rename(from: &RelPath, to: &RelPath) -> Result<(), VfsError> {
+    check_deny_list_write(from)?;
+    check_deny_list(to)?;
+    if gives_away(&from.components().collect::<Vec<_>>()) {
         return Err(VfsError::DenyListed);
     }
     Ok(())
@@ -185,6 +191,8 @@ pub enum SanitizationError {
     ControlCharacters,
     /// Path contained bidirectional overrides, embeddings, or isolates.
     BidiOverride,
+    /// Path named something the deny list keeps from every peer.
+    DeniedName,
     /// Path failed validation as a relative path.
     InvalidRelPath(RelPathError),
 }
@@ -203,6 +211,7 @@ impl fmt::Display for SanitizationError {
                     "destination path contains bidirectional overrides or isolates"
                 )
             }
+            Self::DeniedName => write!(f, "destination path is on the deny list"),
             Self::InvalidRelPath(err) => write!(f, "invalid relative path: {err}"),
         }
     }
@@ -289,6 +298,11 @@ pub fn sanitize_destination_path(raw_path: &str) -> Result<RelPath, Sanitization
 
     if sanitized_components.is_empty() {
         return RelPath::new("").map_err(SanitizationError::from);
+    }
+
+    let names: Vec<&str> = sanitized_components.iter().map(String::as_str).collect();
+    if is_denied(&names) {
+        return Err(SanitizationError::DeniedName);
     }
 
     let joined = sanitized_components.join("/");

@@ -40,6 +40,7 @@ Format: `0x01` version byte, then a protobuf body, base64url without padding. Th
 - **Window**: an open invite authorises exactly one inbound link stream. Only codes 0c-0e are allowed on it; nothing else is reachable. Step 6 cannot be expressed there ([05](05-security.md)).
   - A reply naming any other `invite_id` is refused without verification and **does not close the window**, so strangers cannot cancel it.
   - The window closes on the first approve or decline, or at expiry.
+  - Switching accounts closes it: an exchange already under way is declined, even one just approved, and a replier that switched meanwhile records nothing.
   - Showing a new invite is refused from the moment a reply takes the window until its exchange ends, verification included; otherwise it replaces the old one.
   - The person's answer names the `link_id` they were shown. One for any other proposal changes nothing.
 - **One deadline**: `expires_at` also bounds the wait on a person. The inviter declines with `InviteExpired` when it passes. The replier waits until `expires_at` plus the clock-skew allowance, so the inviter's deadline always comes first, and never longer than an honest invite lasts.

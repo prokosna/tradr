@@ -315,6 +315,24 @@ async fn resolve_send_items_sums_to_actual_file_lengths() {
     assert_eq!(total_bytes, expected_bytes);
 }
 
+#[tokio::test]
+async fn a_relative_path_on_the_deny_list_is_not_sent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vfs = NativeVfs::new();
+    let root = RootId::new(42);
+    vfs.register_root(root, dir.path().to_path_buf(), false)
+        .expect("register root");
+    std::fs::create_dir(dir.path().join(".tradr-partial")).expect("mkdir");
+    for name in [".env", ".tradr-partial/half.bin"] {
+        std::fs::write(dir.path().join(name), b"SECRET").expect("write");
+        let refused = resolve_send_items(&vfs, root, &[name.to_string()]).await;
+        assert!(
+            matches!(&refused, Err(e) if e.contains("cannot be sent")),
+            "{name}: {refused:?}"
+        );
+    }
+}
+
 #[test]
 fn peer_sources_merges_distinct_sources_in_observation_order() {
     let mut list = PeerList::new();

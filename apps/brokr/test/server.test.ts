@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { blake3 } from "@noble/hashes/blake3.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MAX_CHALLENGES } from "../src/db.js";
 import {
 	buildServer,
@@ -1359,6 +1359,89 @@ describe("Brokr HTTP Server", () => {
 				await server.close();
 				fs.rmSync(dataDir, { recursive: true, force: true });
 			}
+		}
+	});
+
+	it("refuses an upload whose last write fails and gives back what it reserved", async () => {
+		const create = fs.createWriteStream;
+		for (const failing of ["_write", "_final"] as const) {
+			const { server, dataDir, sender, recipient, session } =
+				await pairedServer({ maxPendingPerSender: 1 });
+			const spy = vi
+				.spyOn(fs, "createWriteStream")
+				.mockImplementationOnce((file) => {
+					const stream = create(file);
+					const full = (...args: unknown[]) => {
+						const done = args[args.length - 1] as (error: Error) => void;
+						setImmediate(() => done(new Error("no space left")));
+					};
+					return Object.assign(stream, { [failing]: full, _writev: null });
+				});
+			try {
+				const upload = () =>
+					server.inject({
+						method: "PUT",
+						url: "/v1/deliveries",
+						headers: {
+							authorization: `Bearer ${session}`,
+							"content-type": "application/octet-stream",
+						},
+						payload: buildEnvelope(
+							sender.deviceIdHex,
+							recipient.deviceIdHex,
+							Buffer.alloc(94),
+						),
+					});
+				expect((await upload()).statusCode).toBe(500);
+				expect(fs.readdirSync(path.join(dataDir, "deliveries"))).toEqual([]);
+				expect((await upload()).statusCode).toBe(200);
+			} finally {
+				spy.mockRestore();
+				await server.close();
+				fs.rmSync(dataDir, { recursive: true, force: true });
+			}
+		}
+	});
+
+	// The disk can fail while the last chunk is written and the body has not ended yet.
+	it("answers an upload whose file closed on an error before the body ended", async () => {
+		const { server, dataDir, sender, recipient, session } = await pairedServer({
+			maxPendingPerSender: 1,
+		});
+		const create = fs.createWriteStream;
+		let broken: fs.WriteStream | undefined;
+		const spy = vi
+			.spyOn(fs, "createWriteStream")
+			.mockImplementationOnce((file) => {
+				broken = create(file);
+				return broken;
+			});
+		try {
+			const address = await server.listen({ host: "127.0.0.1", port: 0 });
+			const upload = http.request(`${address}/v1/deliveries`, {
+				method: "PUT",
+				headers: {
+					authorization: `Bearer ${session}`,
+					"content-type": "application/octet-stream",
+				},
+			});
+			upload.write(
+				buildEnvelope(
+					sender.deviceIdHex,
+					recipient.deviceIdHex,
+					Buffer.alloc(94),
+				),
+			);
+			await until(() => (broken?.bytesWritten ?? 0) > 0);
+			broken?.destroy(new Error("no space left"));
+			await until(() => broken?.closed === true);
+			upload.end();
+			expect(await statusOf(upload)).toBe(500);
+			expect(fs.readdirSync(path.join(dataDir, "deliveries"))).toEqual([]);
+		} finally {
+			spy.mockRestore();
+			await server.close();
+			fs.rmSync(dataDir, { recursive: true, force: true });
 		}
 	});
 

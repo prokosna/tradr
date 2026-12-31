@@ -27,6 +27,7 @@
 		"tradr:allow-remove-static-peer",
 		"tradr:allow-list-static-peers",
 		"tradr:allow-pick-files-to-send",
+		"tradr:allow-take-shared-files",
 		"tradr:allow-receive-service-status",
 		"tradr:allow-open-link-invite",
 		"tradr:allow-reply-to-link-invite",

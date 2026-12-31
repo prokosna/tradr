@@ -21,7 +21,6 @@ import type {
 	PeerInfo,
 	ReceivedRow,
 	SharedFilePayload,
-	ShareIntent,
 	SignInOutcome,
 	SignInResult,
 	TransferProgressPayload,
@@ -528,22 +527,25 @@ function Shell() {
 			),
 		);
 
-		// Subscribes to share intents emitted by Android platform integration.
+		// A share can start the app, so its files wait in the core until they are asked for.
+		const takeSharedFiles = async () => {
+			const files = await invoke<SharedFilePayload[]>(
+				"plugin:tradr|take_shared_files",
+			);
+			if (files.length === 0) {
+				return;
+			}
+			const { staged, refused } = payloadsToStagedFiles(files);
+			setSendError(refused.length > 0 ? { unreadable: refused } : null);
+			if (staged.length > 0) {
+				setWaitingFiles(staged);
+			}
+		};
 		unlistens.push(
 			subscribe(
-				listen<ShareIntent>("share-intent", async (event) => {
-					const intent = event.payload;
-					if (intent.files && intent.files.length > 0) {
-						const { staged, refused } = payloadsToStagedFiles(intent.files);
-						if (refused.length > 0) {
-							setSendError({ unreadable: refused });
-						} else {
-							setSendError(null);
-						}
-						if (staged.length > 0) {
-							setWaitingFiles(staged);
-						}
-					}
+				listen("share-intent", takeSharedFiles).then((unlisten) => {
+					takeSharedFiles();
+					return unlisten;
 				}),
 			),
 		);

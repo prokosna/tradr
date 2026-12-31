@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { finished } from "node:stream/promises";
 import fastify, { type FastifyInstance } from "fastify";
 import {
 	constantTimeEqual,
@@ -265,7 +266,8 @@ export function buildServer(config: BrokrServerConfig): FastifyInstance {
 			}
 			if (!refusal && file) {
 				file.end();
-				await once(file, "close");
+				// Rejects for a write that failed after the last chunk, however early it did.
+				await finished(file);
 			}
 		} catch (err) {
 			refusal = writeFailed

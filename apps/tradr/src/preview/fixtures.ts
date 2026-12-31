@@ -14,12 +14,16 @@ import type {
 	LinkReplyDto,
 	PeerInfo,
 	ReceivedRow,
+	SharedFilePayload,
 	ShareInfo,
 	SignInOutcome,
 	StaticPeerInfo,
 	TransferProgressPayload,
 	VerifiedPeer,
 } from "../types.js";
+
+// What other apps shared and the UI has not asked for yet.
+export const fixtureSharedFiles: SharedFilePayload[] = [];
 
 export const fixtureReceivedFilesPayload: FilesReceivedPayload = {
 	device_id: "dev-pixel-8",
@@ -470,6 +474,7 @@ export const fixtureCommands: Record<
 			adoptedId: null,
 		},
 	],
+	"plugin:tradr|take_shared_files": () => fixtureSharedFiles.splice(0),
 	"plugin:tradr|pick_shared_files": () => [
 		{
 			name: "report-2026.pdf",

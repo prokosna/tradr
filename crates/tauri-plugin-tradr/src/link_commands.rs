@@ -85,6 +85,8 @@ pub struct ReplierDeps<'a> {
     pub registry: Arc<std::sync::Mutex<LinkRegistry>>,
     /// The secret store used to persist the Link Secret.
     pub secrets: Arc<dyn SecretStore + Send + Sync>,
+    /// Whether this device is still signed in to the account it replied as.
+    pub account_unchanged: &'a (dyn Fn() -> bool + Sync),
 }
 
 /// Opens a fresh link invite window on this device and returns the encoded blob and fingerprint.
@@ -213,7 +215,11 @@ pub async fn execute_send_link_reply(
 
     let registry = deps.registry.clone();
     let secrets = deps.secrets.clone();
+    let account_unchanged = deps.account_unchanged;
     let record = move |link: Link, secret: LinkSecret| -> Result<(), String> {
+        if !account_unchanged() {
+            return Err("this device changed accounts while linking".to_string());
+        }
         registry
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -281,6 +287,7 @@ pub async fn reply_to_link_invite(
     let our_attestation_token = sign_in_state
         .id_token()
         .ok_or_else(|| "sign in on this device before replying to an invite".to_string())?;
+    let account = sign_in_state.own_account();
     let trust = peer_trust_state.peer_trust()?;
     let registry = link_registry.registry()?;
     let secrets = identity_state.secret_store()?;
@@ -293,6 +300,7 @@ pub async fn reply_to_link_invite(
         trust,
         registry,
         secrets,
+        account_unchanged: &|| sign_in_state.own_account() == account,
     };
 
     let outcome = execute_send_link_reply(channel.as_ref(), deps, &SystemClock, &OsRng)

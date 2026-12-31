@@ -1,6 +1,6 @@
 //! Integration tests for share intent payloads (WI-M2-002).
 
-use tradr_app::share::{ShareIntent, SharedFilePayload};
+use tradr_app::share::{ShareIntent, SharedFilePayload, SharedFiles};
 
 #[test]
 fn deserialize_share_intent_with_cached_file() {
@@ -148,4 +148,23 @@ fn deserialize_pick_files_to_send_response_when_empty() {
     let parsed_empty: PickFilesToSendResponse =
         serde_json::from_str(empty_obj_json).expect("valid response");
     assert!(parsed_empty.files.is_empty());
+}
+
+#[test]
+fn shares_wait_until_asked_for_and_are_handed_over_once() {
+    let file = |name: &str| SharedFilePayload {
+        name: name.to_string(),
+        size: 1,
+        cache_path: None,
+        fd: None,
+        adopted_id: Some(format!("adopted-{name}")),
+    };
+    let shared = SharedFiles::default();
+    assert!(shared.take().is_empty());
+
+    shared.add(vec![file("a"), file("b")]);
+    shared.add(vec![file("c")]);
+
+    assert_eq!(shared.take(), vec![file("a"), file("b"), file("c")]);
+    assert!(shared.take().is_empty());
 }

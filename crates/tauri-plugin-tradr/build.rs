@@ -22,6 +22,7 @@ const COMMANDS: &[&str] = &[
     "remove_static_peer",
     "list_static_peers",
     "pick_files_to_send",
+    "take_shared_files",
     "receive_service_status",
     "open_link_invite",
     "reply_to_link_invite",

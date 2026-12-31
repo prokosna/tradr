@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tradr_core::{
     Capabilities, Clock, DomainTag, ItemId, KeyBinding, KeyStore, OfferItem, PublicIdentity,
     RecvStream, RelPath, Rng, RootId, SecureChannel, TransferId, TransferOffer, TrustTier,
-    UnixTime, VersionRange, Vfs,
+    UnixTime, VersionRange, Vfs, VfsError,
 };
 use tradr_identity::hello::AttestationRequest;
 use tradr_identity::{OsRng, SystemClock};
@@ -178,6 +178,9 @@ pub async fn resolve_send_items(
         } else {
             let r =
                 RelPath::new(name).map_err(|e| format!("invalid relative path '{name}': {e}"))?;
+            if tradr_vfs::is_denied(&r.components().collect::<Vec<_>>()) {
+                return Err(format!("'{name}' cannot be sent: {}", VfsError::DenyListed));
+            }
             (root, r)
         };
         let meta = vfs

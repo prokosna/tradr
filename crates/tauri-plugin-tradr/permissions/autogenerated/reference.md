@@ -1206,6 +1206,32 @@ Denies the sign_in_status command without any pre-configured scope.
 <tr>
 <td>
 
+`tradr:allow-take-shared-files`
+
+</td>
+<td>
+
+Enables the take_shared_files command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`tradr:deny-take-shared-files`
+
+</td>
+<td>
+
+Denies the take_shared_files command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `tradr:allow-upload-to-peer`
 
 </td>
