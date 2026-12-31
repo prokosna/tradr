@@ -76,7 +76,10 @@ I think'
 
 hits=$(printf '%s\n' "$files" | while IFS= read -r f; do
 	[ -n "$f" ] || continue
-	awk -v fname="$f" '
+	PHRASES="$phrases" awk -v fname="$f" '
+	BEGIN {
+		count = split(ENVIRON["PHRASES"], phrases, "\n")
+	}
 	function extract(line,    i, n, two, rest, p, seg, out) {
 		n = length(line)
 		i = 1
@@ -118,23 +121,17 @@ hits=$(printf '%s\n' "$files" | while IFS= read -r f; do
 	}
 	FNR == 1 { in_block = 0 }
 	{
-		c = extract($0)
-		if (c != "") {
-			print FNR "\t" tolower(c)
+		c = tolower(extract($0))
+		if (c == "") {
+			next
+		}
+		for (i = 1; i <= count; i++) {
+			if (index(c, tolower(phrases[i]))) {
+				printf "%s:%d: contains excuse phrase \047%s\047\n", fname, FNR, phrases[i]
+			}
 		}
 	}
-	' "$f" | while IFS='	' read -r lineno comment_lc; do
-		[ -n "$lineno" ] || continue
-		printf '%s\n' "$phrases" | while IFS= read -r phrase; do
-			[ -n "$phrase" ] || continue
-			phrase_lc=$(printf '%s' "$phrase" | tr '[:upper:]' '[:lower:]')
-			case "$comment_lc" in
-				*"$phrase_lc"*)
-					echo "$f:$lineno: contains excuse phrase '$phrase'"
-					;;
-			esac
-		done
-	done
+	' "$f"
 done)
 
 unsuppressed=$(printf '%s\n' "$hits" | while IFS= read -r hit; do
