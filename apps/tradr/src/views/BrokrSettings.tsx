@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useLanguage } from "../i18n/language.js";
 import type { BrokrStatusDto } from "../types.js";
 
 export interface BrokrSettingsProps {
@@ -7,13 +8,14 @@ export interface BrokrSettingsProps {
 }
 
 export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
+	const { messages: m, locale } = useLanguage();
 	const [status, setStatus] = useState<BrokrStatusDto | null>(null);
 	const [link, setLink] = useState("");
 	const [url, setUrl] = useState("");
 	const [joinToken, setJoinToken] = useState("");
 	const [shownLink, setShownLink] = useState<string | null>(null);
 	const [copyState, setCopyState] = useState<"idle" | "copied">("idle");
-	const [copyError, setCopyError] = useState<string | null>(null);
+	const [copyFailed, setCopyFailed] = useState(false);
 	const [actionError, setActionError] = useState<string | null>(null);
 	const [isBusy, setIsBusy] = useState(false);
 	const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -84,7 +86,7 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 		if (shownLink !== null) {
 			setShownLink(null);
 			setCopyState("idle");
-			setCopyError(null);
+			setCopyFailed(false);
 			if (copyTimerRef.current) {
 				clearTimeout(copyTimerRef.current);
 			}
@@ -96,7 +98,7 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 			const fetched = await invoke<string>("plugin:tradr|brokr_link");
 			setShownLink(fetched);
 			setCopyState("idle");
-			setCopyError(null);
+			setCopyFailed(false);
 		} catch (e) {
 			setActionError(String(e));
 			setShownLink(null);
@@ -107,9 +109,9 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 
 	const handleCopyLink = () => {
 		if (!shownLink) return;
-		setCopyError(null);
+		setCopyFailed(false);
 		if (!navigator.clipboard?.writeText) {
-			setCopyError("Couldn't copy. Select the link and copy it.");
+			setCopyFailed(true);
 			return;
 		}
 		try {
@@ -125,10 +127,10 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 					}, 2000);
 				})
 				.catch(() => {
-					setCopyError("Couldn't copy. Select the link and copy it.");
+					setCopyFailed(true);
 				});
 		} catch {
-			setCopyError("Couldn't copy. Select the link and copy it.");
+			setCopyFailed(true);
 		}
 	};
 
@@ -164,7 +166,7 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 			onStatusChange?.(updated);
 			setShownLink(null);
 			setCopyState("idle");
-			setCopyError(null);
+			setCopyFailed(false);
 			if (copyTimerRef.current) {
 				clearTimeout(copyTimerRef.current);
 			}
@@ -177,20 +179,22 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 
 	const lastCheckedText =
 		status?.last_pass !== null && status?.last_pass !== undefined
-			? `Last checked ${new Date(status.last_pass * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`
-			: "Not checked yet";
+			? m.brokr.lastChecked(
+					new Date(status.last_pass * 1000).toLocaleTimeString(locale, {
+						hour: "numeric",
+						minute: "2-digit",
+					}),
+				)
+			: m.brokr.notChecked;
 
 	return (
 		<div className="stack">
-			<p className="muted">
-				If you run a Tradr Brokr on your own network, Tradr can hold a file for
-				a device that is switched off and deliver it when it's back.
-			</p>
+			<p className="muted">{m.brokr.help}</p>
 
 			{!status?.configured ? (
 				<div className="stack">
 					<label className="field">
-						<span className="small">Brokr link</span>
+						<span className="small">{m.brokr.link}</span>
 						<input
 							type="password"
 							className="input"
@@ -206,14 +210,14 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 							onClick={handleConnect}
 							disabled={isBusy}
 						>
-							Connect
+							{m.brokr.connect}
 						</button>
 					</div>
 					<details className="brokr-manual">
-						<summary>Enter the address and token instead</summary>
+						<summary>{m.brokr.manual}</summary>
 						<div className="stack">
 							<label className="field">
-								<span className="small">Brokr address</span>
+								<span className="small">{m.brokr.address}</span>
 								<input
 									type="text"
 									className="input"
@@ -223,7 +227,7 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 								/>
 							</label>
 							<label className="field">
-								<span className="small">Join token</span>
+								<span className="small">{m.brokr.joinToken}</span>
 								<input
 									type="password"
 									className="input"
@@ -248,7 +252,7 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 								onClick={handleCheckNow}
 								disabled={isBusy}
 							>
-								Check now
+								{m.brokr.checkNow}
 							</button>
 							<button
 								type="button"
@@ -256,7 +260,7 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 								onClick={handleDisconnect}
 								disabled={isBusy}
 							>
-								Disconnect
+								{m.brokr.disconnect}
 							</button>
 							<button
 								type="button"
@@ -264,7 +268,7 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 								onClick={handleToggleLink}
 								disabled={isBusy}
 							>
-								{shownLink !== null ? "Hide link" : "Show link"}
+								{shownLink !== null ? m.brokr.hideLink : m.brokr.showLink}
 							</button>
 						</div>
 					</div>
@@ -276,38 +280,36 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 									type="text"
 									readOnly
 									className="input"
-									aria-label="Brokr link"
+									aria-label={m.brokr.link}
 									value={shownLink}
 								/>
 								<button type="button" className="btn" onClick={handleCopyLink}>
-									{copyState === "copied" ? "Copied" : "Copy"}
+									{copyState === "copied" ? m.common.copied : m.brokr.copy}
 								</button>
 							</div>
-							{copyError && <p className="error-text">{copyError}</p>}
-							<p className="small muted">
-								Anyone with this link can add a device to your Brokr.
-							</p>
+							{copyFailed && <p className="error-text">{m.brokr.copyFailed}</p>}
+							<p className="small muted">{m.brokr.linkWarning}</p>
 						</div>
 					)}
 
 					{status.refused > 0 && (
-						<p className="small muted">
-							{status.refused === 1
-								? "1 delivery couldn't be verified and was dropped."
-								: `${status.refused} deliveries couldn't be verified and were dropped.`}
-						</p>
+						<p className="small muted">{m.brokr.refused(status.refused)}</p>
 					)}
 
 					{status.last_error && (
 						<div className="stack">
-							<p className="error-text">Couldn't reach the Brokr.</p>
-							<p className="small muted">{status.last_error}</p>
+							<p className="error-text">{m.brokr.checkFailed}</p>
+							<p className="small muted">
+								{m.errors.detail(status.last_error)}
+							</p>
 						</div>
 					)}
 				</div>
 			)}
 
-			{actionError && <p className="error-text">{actionError}</p>}
+			{actionError && (
+				<p className="error-text">{m.errors.alone(actionError)}</p>
+			)}
 		</div>
 	);
 }

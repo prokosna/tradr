@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
+import { useMessages } from "../i18n/language.js";
 import type {
 	AttestationBundle,
 	DeviceIdentitySnapshot,
@@ -28,6 +29,7 @@ export interface AdvancedProps {
 }
 
 export function Advanced({ signedIn = false }: AdvancedProps) {
+	const m = useMessages();
 	const [identity, setIdentity] = useState<IdentityLoadState>({
 		status: "loading",
 	});
@@ -64,34 +66,37 @@ export function Advanced({ signedIn = false }: AdvancedProps) {
 
 	return (
 		<div className="stack">
-			{identity.status === "loading" && <p>Loading device identity…</p>}
+			{identity.status === "loading" && <p>{m.advanced.loading}</p>}
 			{identity.status === "error" && (
 				<p className="error-text">
-					Could not open the key store: {identity.message}
+					{m.advanced.keyStoreFailed(identity.message)}
 				</p>
 			)}
 			{identity.status === "loaded" && (
 				<p>
-					This device is {identity.snapshot.device_id}. Its key is held in{" "}
-					{identity.snapshot.backing}
-					{identity.snapshot.reason ? ` (${identity.snapshot.reason})` : ""}, at
-					the {identity.snapshot.storage} storage level.
+					{m.advanced.identity(
+						identity.snapshot.device_id,
+						identity.snapshot.reason
+							? `${identity.snapshot.backing} (${identity.snapshot.reason})`
+							: identity.snapshot.backing,
+						identity.snapshot.storage,
+					)}
 				</p>
 			)}
 
 			{signedIn && (
 				<div className="stack">
-					<h3>This device's Attestation</h3>
-					<p>Copy this to a peer, and paste theirs into the box below.</p>
+					<h3>{m.advanced.attestation}</h3>
+					<p>{m.advanced.attestationHelp}</p>
 					<div>
 						<button type="button" className="btn" onClick={showBundle}>
-							Show this device's Attestation
+							{m.advanced.show}
 						</button>
 					</div>
-					{bundle.status === "loading" && <p>Loading…</p>}
+					{bundle.status === "loading" && <p>{m.common.loading}</p>}
 					{bundle.status === "error" && (
 						<p className="error-text">
-							Could not build the bundle: {bundle.message}
+							{m.advanced.bundleFailed(m.errors.detail(bundle.message))}
 						</p>
 					)}
 					{bundle.status === "loaded" && (
@@ -107,12 +112,12 @@ export function Advanced({ signedIn = false }: AdvancedProps) {
 			)}
 
 			<div className="stack">
-				<h3>Verify a peer's Attestation</h3>
+				<h3>{m.advanced.verifyTitle}</h3>
 				<textarea
 					className="input"
 					rows={6}
 					cols={80}
-					placeholder="Paste a peer's Attestation bundle here"
+					placeholder={m.advanced.verifyPlaceholder}
 					value={peerInput}
 					onChange={(event) => setPeerInput(event.target.value)}
 				/>
@@ -123,16 +128,18 @@ export function Advanced({ signedIn = false }: AdvancedProps) {
 						onClick={verifyPeer}
 						disabled={peerVerify.status === "verifying"}
 					>
-						Verify
+						{m.advanced.verify}
 					</button>
 				</div>
-				{peerVerify.status === "verifying" && <p>Verifying…</p>}
+				{peerVerify.status === "verifying" && <p>{m.advanced.verifying}</p>}
 				{peerVerify.status === "error" && (
-					<p className="error-text">Could not verify: {peerVerify.message}</p>
+					<p className="error-text">
+						{m.advanced.verifyFailed(peerVerify.message)}
+					</p>
 				)}
 				{peerVerify.status === "verified" && (
 					<p>
-						Peer is {peerVerify.peer.account} ({peerVerify.peer.tier}).
+						{m.advanced.verified(peerVerify.peer.account, peerVerify.peer.tier)}
 					</p>
 				)}
 			</div>

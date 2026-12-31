@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useLanguage } from "../i18n/language.js";
 import type {
 	DirListingDto,
 	FileEntryDto,
@@ -57,6 +58,7 @@ function formatBytes(bytes: number): string {
 }
 
 export function Folder({ peerKey, peerName, onBack }: FolderProps) {
+	const { messages: m, locale } = useLanguage();
 	const [shareId, setShareId] = useState<string | null>(null);
 	const [sharesLoaded, setSharesLoaded] = useState(false);
 	const [browsePath, setBrowsePath] = useState("");
@@ -65,6 +67,7 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 	});
 	const [browseOpRunning, setBrowseOpRunning] = useState(false);
 	const [browseError, setBrowseError] = useState<string | null>(null);
+	const [unreadable, setUnreadable] = useState<string[]>([]);
 	const [downloadSuccess, setDownloadSuccess] = useState<
 		Record<string, string>
 	>({});
@@ -307,6 +310,7 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 	const handleUploadFiles = async () => {
 		if (!shareId) return;
 		setBrowseError(null);
+		setUnreadable([]);
 		setBrowseOpRunning(true);
 		try {
 			let uploadFiles: string[] = [];
@@ -327,7 +331,7 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 			} else if (picked.length > 0) {
 				const { paths, adoptedIds, refused } = stagePayloads(picked);
 				if (refused.length > 0) {
-					setBrowseError(`Could not read files: ${refused.join(", ")}`);
+					setUnreadable(refused);
 				}
 				uploadFiles = paths;
 				uploadAdoptedIds = adoptedIds.map((a) => a.id);
@@ -391,13 +395,13 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 		<div className="card stack">
 			<div className="page-header">
 				<button type="button" className="btn" onClick={onBack}>
-					Back
+					{m.common.back}
 				</button>
 				<h2>{peerName}</h2>
 			</div>
 
 			{shareId && (
-				<nav className="breadcrumb" aria-label="Breadcrumb">
+				<nav className="breadcrumb" aria-label={m.folder.breadcrumb}>
 					{pathSegments.length === 0 ? (
 						<span className="crumb crumb--current">{peerName}</span>
 					) : (
@@ -449,7 +453,7 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 						onClick={handleUploadFiles}
 						disabled={isBusy}
 					>
-						Upload
+						{m.folder.upload}
 					</button>
 					{!showNewFolder ? (
 						<button
@@ -461,14 +465,14 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 							}}
 							disabled={isBusy}
 						>
-							New folder
+							{m.folder.newFolder}
 						</button>
 					) : (
 						<div className="inline-form">
 							<input
 								type="text"
 								className="input"
-								placeholder="Folder name"
+								placeholder={m.folder.folderName}
 								value={newFolderName}
 								onChange={(e) => setNewFolderName(e.target.value)}
 								disabled={isBusy}
@@ -486,7 +490,7 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 								onClick={handleMakeDirectory}
 								disabled={isBusy || !newFolderName.trim()}
 							>
-								Create
+								{m.folder.create}
 							</button>
 							<button
 								type="button"
@@ -494,24 +498,31 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 								onClick={handleCancelNewFolder}
 								disabled={isBusy}
 							>
-								Cancel
+								{m.common.cancel}
 							</button>
 						</div>
 					)}
 				</div>
 			)}
 
-			{browseError && <div className="notice notice--error">{browseError}</div>}
+			{unreadable.length > 0 && (
+				<div className="notice notice--error">
+					{m.common.unreadableFiles(unreadable.join(", "))}
+				</div>
+			)}
+			{browseError && (
+				<div className="notice notice--error">
+					{m.errors.alone(browseError)}
+				</div>
+			)}
 
 			{!sharesLoaded || browseState.status === "loading" ? (
-				<p className="muted">Loading…</p>
+				<p className="muted">{m.common.loading}</p>
 			) : !shareId ? (
-				!browseError && (
-					<p className="muted">This device isn't sharing a folder.</p>
-				)
+				!browseError && <p className="muted">{m.folder.notSharing}</p>
 			) : browseState.status === "loaded" ? (
 				browseState.listing.entries.length === 0 ? (
-					<p className="muted">This folder is empty.</p>
+					<p className="muted">{m.folder.empty}</p>
 				) : (
 					<ul className="list">
 						{browseState.listing.entries.map((entry) => (
@@ -552,7 +563,7 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 												onClick={() => handleSaveRename(entry.name)}
 												disabled={isBusy || !renameValue.trim()}
 											>
-												Save
+												{m.folder.save}
 											</button>
 											<button
 												type="button"
@@ -560,7 +571,7 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 												onClick={handleCancelRename}
 												disabled={isBusy}
 											>
-												Cancel
+												{m.common.cancel}
 											</button>
 										</div>
 									) : (
@@ -570,9 +581,9 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 												{entry.kind === "file" && (
 													<span className="file-meta">
 														{formatBytes(entry.sizeBytes)} ·{" "}
-														{new Date(
-															entry.modified * 1000,
-														).toLocaleDateString()}
+														{new Date(entry.modified * 1000).toLocaleDateString(
+															locale,
+														)}
 													</span>
 												)}
 											</div>
@@ -580,14 +591,16 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 											<div className="file-actions">
 												{deletingEntry === entry.name ? (
 													<div className="inline-form file-delete-confirm">
-														<span className="file-delete-prompt">Delete?</span>
+														<span className="file-delete-prompt">
+															{m.folder.deletePrompt}
+														</span>
 														<button
 															type="button"
 															className="btn btn--danger"
 															onClick={() => handleConfirmDelete(entry)}
 															disabled={isBusy}
 														>
-															Delete
+															{m.folder.delete}
 														</button>
 														<button
 															type="button"
@@ -595,7 +608,7 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 															onClick={handleCancelDelete}
 															disabled={isBusy}
 														>
-															Cancel
+															{m.common.cancel}
 														</button>
 													</div>
 												) : (
@@ -611,7 +624,7 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 																)
 															}
 															disabled={isBusy}
-															aria-label="Actions"
+															aria-label={m.folder.actions}
 														>
 															⋯
 														</button>
@@ -627,7 +640,7 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 																	onClick={() => handleDownloadFile(entry.name)}
 																	disabled={isBusy}
 																>
-																	Download
+																	{m.folder.download}
 																</button>
 															)}
 															<button
@@ -636,7 +649,7 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 																onClick={() => handleStartRename(entry.name)}
 																disabled={isBusy}
 															>
-																Rename
+																{m.folder.rename}
 															</button>
 															<button
 																type="button"
@@ -644,7 +657,7 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 																onClick={() => handleStartDelete(entry.name)}
 																disabled={isBusy}
 															>
-																Delete
+																{m.folder.delete}
 															</button>
 														</div>
 													</>
@@ -656,7 +669,7 @@ export function Folder({ peerKey, peerName, onBack }: FolderProps) {
 
 								{downloadSuccess[entry.name] && (
 									<div className="notice notice--success file-notice">
-										Saved to Downloads as {downloadSuccess[entry.name]}.
+										{m.folder.savedAs(downloadSuccess[entry.name] ?? "")}
 									</div>
 								)}
 							</li>

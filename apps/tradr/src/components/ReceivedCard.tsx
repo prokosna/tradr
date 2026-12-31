@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
+import type { Messages } from "../i18n/en.js";
+import { useLanguage } from "../i18n/language.js";
 import type { PeerInfo, ReceivedRow } from "../types.js";
 
 /** Props for the received files history card. */
@@ -15,9 +17,15 @@ type FolderLoadState =
 	| { status: "loaded"; path: string | null | undefined }
 	| { status: "error"; message: string };
 
-function formatMeta(row: ReceivedRow, peers: PeerInfo[]): string {
+function formatMeta(
+	row: ReceivedRow,
+	peers: PeerInfo[],
+	m: Messages,
+	locale: string,
+): string {
 	const peer = peers.find((p) => p.device_id === row.device_id);
-	const deviceName = row.device_name || peer?.display_name || "another device";
+	const deviceName =
+		row.device_name || peer?.display_name || m.received.anotherDevice;
 
 	const receivedDate = new Date(row.received_at * 1000);
 	const now = new Date();
@@ -27,24 +35,24 @@ function formatMeta(row: ReceivedRow, peers: PeerInfo[]): string {
 		receivedDate.getDate() === now.getDate();
 
 	const whenStr = isSameDay
-		? receivedDate.toLocaleTimeString([], {
+		? receivedDate.toLocaleTimeString(locale, {
 				hour: "numeric",
 				minute: "2-digit",
 			})
-		: receivedDate.toLocaleDateString();
+		: receivedDate.toLocaleDateString(locale);
 
-	const prefix = row.how === "downloaded" ? "downloaded from " : "from ";
-	return `${prefix}${deviceName} · ${whenStr}`;
+	return row.how === "downloaded"
+		? m.received.downloadedFrom(deviceName, whenStr)
+		: m.received.sentFrom(deviceName, whenStr);
 }
 
 const ACTION_DEFS = [
-	{ key: "open", label: "Open", cmd: "plugin:tradr|open_received" },
+	{ key: "open", cmd: "plugin:tradr|open_received" },
 	{
 		key: "reveal",
-		label: "Show in folder",
 		cmd: "plugin:tradr|reveal_received",
 	},
-	{ key: "share", label: "Share", cmd: "plugin:tradr|share_received" },
+	{ key: "share", cmd: "plugin:tradr|share_received" },
 ] as const;
 
 /** Renders arrived files history and folder destination. */
@@ -54,6 +62,7 @@ export function ReceivedCard({
 	peers,
 	onReload,
 }: ReceivedCardProps) {
+	const { messages: m, locale } = useLanguage();
 	const [folder, setFolder] = useState<FolderLoadState>({
 		status: "loading",
 	});
@@ -155,12 +164,12 @@ export function ReceivedCard({
 	return (
 		<section className="card stack home-received">
 			<div className="card-header">
-				<h2 className="card-title">Received</h2>
+				<h2 className="card-title">{m.received.title}</h2>
 				{canClear ? (
 					confirmingClear ? (
 						<div className="inline-form file-delete-confirm">
 							<span className="file-delete-prompt">
-								Clear this list? The files stay where they are.
+								{m.received.clearPrompt}
 							</span>
 							<button
 								type="button"
@@ -168,7 +177,7 @@ export function ReceivedCard({
 								onClick={handleConfirmClear}
 								disabled={isClearing}
 							>
-								Clear
+								{m.common.clear}
 							</button>
 							<button
 								type="button"
@@ -176,7 +185,7 @@ export function ReceivedCard({
 								onClick={handleCancelClear}
 								disabled={isClearing}
 							>
-								Cancel
+								{m.common.cancel}
 							</button>
 						</div>
 					) : (
@@ -186,36 +195,36 @@ export function ReceivedCard({
 							onClick={handleStartClear}
 							disabled={isClearing}
 						>
-							Clear
+							{m.common.clear}
 						</button>
 					)
 				) : null}
 			</div>
 
 			{folder.status === "loaded" && folder.path ? (
-				<p className="muted received-folder">Saved in {folder.path}</p>
+				<p className="muted received-folder">
+					{m.received.savedIn(folder.path)}
+				</p>
 			) : null}
 			{folder.status === "error" ? (
 				<p className="error-text received-folder">
-					Couldn't find where files are saved: {folder.message}
+					{m.received.folderUnknown(folder.message)}
 				</p>
 			) : null}
 
 			{clearError ? (
-				<p className="error-text">Couldn't clear the list: {clearError}</p>
+				<p className="error-text">{m.received.clearFailed(clearError)}</p>
 			) : null}
 
 			{error ? (
-				<p className="error-text">
-					Couldn't read the list of received files: {error}
-				</p>
+				<p className="error-text">{m.received.listUnreadable(error)}</p>
 			) : items.length === 0 ? (
-				<p className="muted">Files sent to this device appear here.</p>
+				<p className="muted">{m.received.empty}</p>
 			) : (
 				<>
 					{actionsError ? (
 						<p className="error-text">
-							Couldn't find what this device can do with a file: {actionsError}
+							{m.received.actionsUnknown(actionsError)}
 						</p>
 					) : null}
 					<ul className="list">
@@ -229,7 +238,7 @@ export function ReceivedCard({
 										<div className="file-details">
 											<span className="file-name">{name}</span>
 											<span className="file-meta muted">
-												{formatMeta(item, peers)}
+												{formatMeta(item, peers, m, locale)}
 											</span>
 										</div>
 										{offeredActions.length > 0 ? (
@@ -241,16 +250,21 @@ export function ReceivedCard({
 														className="btn btn--ghost"
 														onClick={() => handleRowAction(item.id, action.cmd)}
 														disabled={isPending}
-														aria-label={`${action.label} ${name}`}
+														aria-label={m.received.actionOn(
+															m.received[action.key],
+															name,
+														)}
 													>
-														{action.label}
+														{m.received[action.key]}
 													</button>
 												))}
 											</div>
 										) : null}
 									</div>
 									{rowErrors[item.id] ? (
-										<p className="error-text">{rowErrors[item.id]}</p>
+										<p className="error-text">
+											{m.errors.alone(rowErrors[item.id] ?? "")}
+										</p>
 									) : null}
 								</li>
 							);
@@ -263,7 +277,7 @@ export function ReceivedCard({
 								className="btn btn--ghost"
 								onClick={() => setShowAll(true)}
 							>
-								Show all ({items.length})
+								{m.received.showAll(items.length)}
 							</button>
 						</div>
 					) : null}

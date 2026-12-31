@@ -20,7 +20,6 @@ class ReceiveService : Service() {
         const val ACTION_STOP = "com.tradr.plugin.ACTION_STOP_RECEIVING"
         private const val NOTIFICATION_ID = 1000
         private const val CHANNEL_ID = "tradr_receive_ready"
-        private const val CHANNEL_NAME = "Ready to receive"
 
         // Read by the Settings screen, so a service that never started is visible there.
         @Volatile
@@ -60,7 +59,7 @@ class ReceiveService : Service() {
             return START_NOT_STICKY
         }
 
-        createNotificationChannelIfNeeded()
+        createNotificationChannel()
 
         val iconRes = if (applicationInfo.icon != 0) {
             applicationInfo.icon
@@ -78,8 +77,8 @@ class ReceiveService : Service() {
             .setOngoing(true)
             .setSmallIcon(iconRes)
             .setContentTitle("Tradr")
-            .setContentText("Ready to receive")
-            .addAction(0, "Stop", stopPendingIntent)
+            .setContentText(getString(R.string.tradr_receive_ready))
+            .addAction(0, getString(R.string.tradr_receive_stop), stopPendingIntent)
             .build()
 
         val foregroundServiceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -121,13 +120,14 @@ class ReceiveService : Service() {
         }
     }
 
-    private fun createNotificationChannelIfNeeded() {
+    // Runs every time: creating an existing channel only renames it to the current language.
+    private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            if (notificationManager != null && notificationManager.getNotificationChannel(CHANNEL_ID) == null) {
+            if (notificationManager != null) {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
-                    CHANNEL_NAME,
+                    getString(R.string.tradr_receive_ready),
                     NotificationManager.IMPORTANCE_LOW
                 )
                 notificationManager.createNotificationChannel(channel)

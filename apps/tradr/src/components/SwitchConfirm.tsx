@@ -1,4 +1,5 @@
 import type { SignInUiState } from "../App.js";
+import { useMessages } from "../i18n/language.js";
 
 export type SwitchPending = Extract<
 	SignInUiState,
@@ -11,33 +12,27 @@ export interface SwitchConfirmProps {
 	onCancel: () => void;
 }
 
-function plural(count: number, one: string, many: string): string {
-	return `${count} ${count === 1 ? one : many}`;
-}
-
 export function SwitchConfirm({
 	pending,
 	onConfirm,
 	onCancel,
 }: SwitchConfirmProps) {
+	const m = useMessages();
 	const items: string[] = [];
 	if (pending.links > 0) {
-		items.push(plural(pending.links, "linked account", "linked accounts"));
+		items.push(m.switchAccount.links(pending.links));
 	}
 	if (pending.brokr) {
-		items.push("the offline delivery connection");
+		items.push(m.switchAccount.brokr);
 	}
 	if (pending.knownDevices > 0) {
-		items.push(plural(pending.knownDevices, "known device", "known devices"));
+		items.push(m.switchAccount.knownDevices(pending.knownDevices));
 	}
 	return (
 		<div className="stack">
 			{items.length > 0 ? (
 				<div>
-					<p>
-						This is a different Google account. Switching removes what this
-						device set up with the previous one:
-					</p>
+					<p>{m.switchAccount.removes}</p>
 					<ul>
 						{items.map((item) => (
 							<li key={item}>{item}</li>
@@ -45,14 +40,14 @@ export function SwitchConfirm({
 					</ul>
 				</div>
 			) : (
-				<p>This is a different Google account.</p>
+				<p>{m.switchAccount.different}</p>
 			)}
 			<div className="inline-form">
 				<button type="button" className="btn btn--danger" onClick={onConfirm}>
-					Switch account
+					{m.switchAccount.confirm}
 				</button>
 				<button type="button" className="btn btn--ghost" onClick={onCancel}>
-					Keep current account
+					{m.switchAccount.keep}
 				</button>
 			</div>
 		</div>
