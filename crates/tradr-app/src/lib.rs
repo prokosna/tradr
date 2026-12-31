@@ -13,6 +13,7 @@ pub mod browse_access;
 pub mod capabilities;
 pub mod handshake;
 pub mod identity;
+pub mod inbound_transfers;
 pub mod kept_sign_in;
 pub mod known_store;
 pub mod link_exchange;
@@ -32,6 +33,7 @@ pub mod send_session;
 pub mod share;
 pub mod sign_in;
 pub mod transfer;
+pub mod unfinished_sends;
 pub mod upload_paths;
 
 #[cfg(test)]

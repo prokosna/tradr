@@ -97,7 +97,7 @@ Decisions to **not** do something. A request to revisit any of these gets an ADR
 | 1 GB over Tailscale | At least 80% of the path's available bandwidth |
 | Actions to complete a send | One drag and drop, same account |
 | Time to discover a device | Under 2 seconds on the same LAN |
-| Resuming an interrupted transfer | Automatic, retransmitting only the lost chunks |
+| Resuming an interrupted transfer | Sending again retransmits only the lost chunks |
 | **Feature coverage with no Brokr** | UC-1, UC-2, UC-3, and UC-5 all fully working |
 | **Behaviour when a Brokr goes down** | Every Tier 0 and Tier 1 feature continues undegraded |
 

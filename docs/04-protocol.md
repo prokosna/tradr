@@ -98,7 +98,11 @@ ChunkData × N                         →
 
 - `<dest>/.tradr-partial/<transfer_id>/<item_id>`. Paths come only from the `tradr-vfs` constructors `partial_root_rel_path` and `partial_file_rel_path`.
 - `item_id` is 1-64 chars of `[a-z0-9_-]`. Windows reserved names are refused by `ItemId::new` (Critical Module).
-- Resume = the partial file's size ÷ 1 MiB (`derive_item_resumption`). There is no database.
+- Resume = the partial file's size ÷ 1 MiB (`derive_resumption`). There is no database. A partial longer than the item is removed and started over.
+- **A lost connection keeps the partial file; every other failure removes it.** Size says nothing about content, so an item that started from existing bytes is hashed whole against `content_hash` before it is placed. A mismatch is a whole-file failure.
+- **The sender retries under the same `transfer_id`** when the device and the files (path, size, hash) are unchanged, and offers only the items the receiver has not confirmed (`UnfinishedSends`). This is held in memory: after an app restart, or from the CLI, a send starts over. Nothing retries by itself.
+- **One session per `(device, transfer_id)`.** A receiver notices a silent loss only after the 30 s idle timeout, so a retry takes the transfer over and the older session ends as if its stream had closed (`InboundTransfers`).
+- Files placed before a failure are reported as arrivals, whatever happens to the rest of the transfer.
 - When an item completes and verifies, it is renamed into place. When the transfer ends, the transfer directory is removed with `Vfs::remove`, which refuses a non-empty directory; that refusal is expected.
 - **Sweep**: at listener start (`run_listener`), a transfer directory whose own mtime and every entry's mtime are more than 7 days old is removed whole. Only names that parse as `TransferId` / `ItemId` are touched. The partial root is listed through `list_partial_root`, an inherent `NativeVfs` method that is **not on the `Vfs` trait**, so peers cannot reach it. `.tradr-partial` stays refused to `list` from peers.
 

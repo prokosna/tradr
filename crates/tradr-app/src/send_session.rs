@@ -20,6 +20,7 @@ use crate::peers::{
 pub use crate::send::TransferProgressPayload;
 use crate::send::{execute_send_files_with_progress, resolve_send_items};
 use crate::sign_in::{OAuthConfig, SignInState, peer_verifier, provider_profile, sign_in_keeping};
+use crate::unfinished_sends::UnfinishedSends;
 use crate::{identity, paths};
 
 const DISCOVERY_WINDOW: Duration = Duration::from_secs(5);
@@ -224,6 +225,7 @@ pub async fn run_send(
         attestation_token,
         Capabilities::DIRECT_QUIC,
         None,
+        &UnfinishedSends::default(),
         verifier,
         move |payload| on_progress(&payload),
     )

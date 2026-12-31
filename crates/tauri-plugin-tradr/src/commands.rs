@@ -33,6 +33,7 @@ use tradr_app::peers::{
 use tradr_app::send::{execute_send_files_with_progress, resolve_send_items};
 use tradr_app::share::SharedFilePayload;
 use tradr_app::sign_in::{SignInState, peer_verifier};
+use tradr_app::unfinished_sends::UnfinishedSends;
 
 /// Polls discovered peers from every source and returns the current merged list.
 #[tauri::command]
@@ -166,6 +167,7 @@ pub async fn send_files<R: tauri::Runtime>(
     vfs: State<'_, Arc<NativeVfs>>,
     capabilities: State<'_, Arc<LocalCapabilities>>,
     known_devices: State<'_, Arc<KnownDevicesStore>>,
+    unfinished_sends: State<'_, UnfinishedSends>,
 ) -> Result<Vec<String>, String> {
     #[cfg(not(target_os = "android"))]
     if let Some(ref ids) = adopted_ids
@@ -247,6 +249,7 @@ pub async fn send_files<R: tauri::Runtime>(
                 attestation_token,
                 capabilities.get(),
                 Some(known_devices.inner().as_ref() as &dyn KnownDeviceRecorder),
+                unfinished_sends.inner(),
                 verify_attestation,
                 move |progress| {
                     use tauri::Emitter;

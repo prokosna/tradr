@@ -11,11 +11,11 @@ use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 
 use tradr_core::{
-    BoxFuture, ChunkIndex, Clock, ContentVerifier, DeviceId, DomainTag, Incoming, ItemAcceptance,
+    BoxFuture, Clock, ContentVerifier, DeviceId, DomainTag, Incoming, ItemAcceptance,
     ItemAcceptanceError, ItemResumption, KeyBinding, KeyStore, LinkReply, OfferItem,
-    PublicIdentity, REFERENCE_CHUNK_SIZE_BYTES, RecvStream, RelPath, ResumptionError, Rng, RootId,
-    SecureChannel, SendStream, TransferAccept, TransferAcceptError, TransferId, TransferOffer,
-    TransportError, TrustTier, UnixTime, VersionRange, Vfs, VfsError,
+    PublicIdentity, RecvStream, RelPath, Rng, RootId, SecureChannel, SendStream, TransferAccept,
+    TransferAcceptError, TransferId, TransferOffer, TransportError, TrustTier, UnixTime,
+    VersionRange, Vfs, VfsError,
 };
 use tradr_identity::hello::AttestationRequest;
 use tradr_proto::control::{
@@ -25,17 +25,18 @@ use tradr_proto::framing::{Frame, FrameDecoder, FrameError};
 use tradr_proto::hello::decode_hello_frame;
 use tradr_proto::link::{LinkFrameError, decode_link_reply_frame};
 use tradr_proto::message_type::{Classification, MessageType, Plane, classify};
-use tradr_vfs::{NativeVfs, partial_dir_rel_path, partial_file_rel_path};
+use tradr_vfs::{NativeVfs, partial_dir_rel_path};
 
 use crate::browse_access::BrowseAccess;
 use crate::capabilities::LocalCapabilities;
 use crate::handshake::{HandshakeError, HandshakeParams, perform_handshake_after_peer_hello};
+use crate::inbound_transfers::InboundTransfers;
 use crate::link_exchange::{LinkExchangeError, LinkOutcome};
 use crate::partial_sweep::sweep_stale_partials;
 use crate::peer_trust::OwnAttestation;
 use crate::transfer::{
     MAX_CONSECUTIVE_IGNORABLE_FRAMES, ReceiveRequest, SessionStreams, TransferSessionError,
-    receive_file,
+    derive_resumption, receive_file,
 };
 
 const BROWSE_CLOSE_WAIT_LIMIT: Duration = Duration::from_secs(2);
@@ -247,6 +248,8 @@ pub struct ChannelFailure {
     pub phase: ChannelPhase,
     /// Underlying error that terminated the connection.
     pub error: ListenerError,
+    /// Files that had arrived whole before the error.
+    pub placed: Vec<RelPath>,
 }
 
 impl fmt::Display for ChannelFailure {
@@ -354,36 +357,7 @@ pub async fn derive_item_resumption(
     transfer_id: TransferId,
     item: &OfferItem,
 ) -> Result<ItemResumption, VfsError> {
-    let partial_path = partial_file_rel_path(transfer_id, item.item_id());
-    let mut resumption = ItemResumption::new(*item.item_id(), item.size());
-    let total_chunks = item.chunk_count();
-
-    match vfs.stat(root, &partial_path).await {
-        Ok(meta) => {
-            let derive_res: Result<(), ResumptionError> = (|| {
-                let full_chunks = (meta.size_bytes / REFERENCE_CHUNK_SIZE_BYTES).min(total_chunks);
-                for idx in 0..full_chunks {
-                    let chunk_sz = resumption.chunk_size(ChunkIndex::new(idx))?;
-                    resumption.record_piece(ChunkIndex::new(idx), 0, chunk_sz)?;
-                    resumption.mark_verified(ChunkIndex::new(idx))?;
-                }
-                if full_chunks < total_chunks && meta.size_bytes >= item.size() {
-                    let last_idx = total_chunks.saturating_sub(1);
-                    let chunk_sz = resumption.chunk_size(ChunkIndex::new(last_idx))?;
-                    resumption.record_piece(ChunkIndex::new(last_idx), 0, chunk_sz)?;
-                    resumption.mark_verified(ChunkIndex::new(last_idx))?;
-                }
-                Ok(())
-            })();
-            if let Err(e) = derive_res {
-                eprintln!("listener: deriving resumption state failed: {e}");
-                resumption = ItemResumption::new(*item.item_id(), item.size());
-            }
-            Ok(resumption)
-        }
-        Err(VfsError::NotFound) => Ok(resumption),
-        Err(e) => Err(e),
-    }
+    derive_resumption(vfs, root, transfer_id, *item.item_id(), item.size()).await
 }
 
 // A peer that already closed its connection has nothing left in flight to it.
@@ -441,6 +415,43 @@ pub async fn handle_incoming_channel<V, F, Fut>(
     verify_attestation: F,
     item_filter: Option<&(dyn Fn(&OfferItem) -> bool + Send + Sync)>,
     link_service: Option<&dyn LinkStreamService>,
+) -> Result<Vec<RelPath>, ChannelFailure>
+where
+    V: Vfs,
+    F: FnOnce(AttestationRequest) -> Fut,
+    Fut: Future<Output = Result<TrustTier, String>>,
+{
+    handle_channel_with_inbound(
+        channel,
+        vfs,
+        params,
+        key_store,
+        rng,
+        clock,
+        verifier,
+        verify_attestation,
+        item_filter,
+        link_service,
+        &InboundTransfers::default(),
+    )
+    .await
+}
+
+/// Handles a single incoming secure channel through handshake, offer exchange, and file reception,
+/// where `inbound` is shared by every channel that may carry the same transfer.
+#[allow(clippy::too_many_arguments, clippy::result_large_err)]
+pub async fn handle_channel_with_inbound<V, F, Fut>(
+    channel: &dyn SecureChannel,
+    vfs: &V,
+    params: ListenerParams<'_>,
+    key_store: &(dyn KeyStore + Sync),
+    rng: &(dyn Rng + Sync),
+    clock: &(dyn Clock + Sync),
+    verifier: &(dyn ContentVerifier + Sync),
+    verify_attestation: F,
+    item_filter: Option<&(dyn Fn(&OfferItem) -> bool + Send + Sync)>,
+    link_service: Option<&dyn LinkStreamService>,
+    inbound: &InboundTransfers,
 ) -> Result<Vec<RelPath>, ChannelFailure>
 where
     V: Vfs,
@@ -532,16 +543,25 @@ where
         .await
         {
             Ok(Ok(outcome)) => outcome,
-            Ok(Err(error)) => return Err(ChannelFailure { peer, phase, error }),
+            Ok(Err(error)) => {
+                return Err(ChannelFailure {
+                    peer,
+                    phase,
+                    error,
+                    placed: Vec::new(),
+                });
+            }
             Err(_) => {
                 return Err(ChannelFailure {
                     peer,
                     phase,
                     error: ListenerError::Transport(TransportError::TimedOut),
+                    placed: Vec::new(),
                 });
             }
         };
 
+    let mut placed_paths: Vec<RelPath> = Vec::new();
     let res: Result<Vec<RelPath>, ListenerError> = async {
         match handshake_outcome {
             HandshakeOutcome::Session(session) => {
@@ -550,6 +570,10 @@ where
                 tokio::select! {
                     offer_res = read_transfer_offer(control_recv.as_mut(), channel.max_frame_size()) => {
                         let offer = offer_res?;
+                        let claim = inbound
+                            .claim(channel.peer(), offer.transfer_id())
+                            .await
+                            .map_err(ListenerError::Transport)?;
 
                         let mut accepted_items = Vec::new();
                         let mut items_to_receive = Vec::new();
@@ -587,12 +611,12 @@ where
                         let accept_frame =
                             encode_transfer_accept_frame(&transfer_accept, session.peer_max_frame_size())
                                 .map_err(ListenerError::OfferFrame)?;
-                        control_send
+                        let mut control = claim.guard_send(control_send.as_mut());
+                        control
                             .write_all(&accept_frame)
                             .await
                             .map_err(ListenerError::Transport)?;
 
-                        let mut placed_paths = Vec::with_capacity(items_to_receive.len());
                         let negotiated_frame_bound = session.peer_max_frame_size().min(channel.max_frame_size());
                         let total_items = items_to_receive.len();
 
@@ -602,10 +626,14 @@ where
                                 count: total_items,
                             };
 
-                            let (mut data_send, mut data_recv) = channel
-                                .accept_bi()
-                                .await
-                                .map_err(ListenerError::Transport)?;
+                            let (mut data_send, mut data_recv) = tokio::select! {
+                                biased;
+                                () = claim.superseded() => Err(TransportError::Closed),
+                                accepted = channel.accept_bi() => accepted,
+                            }
+                            .map_err(ListenerError::Transport)?;
+                            let mut data_recv = claim.guard(data_recv.as_mut());
+                            let mut data_send = claim.guard_send(data_send.as_mut());
 
                             let recv_req = ReceiveRequest {
                                 root: params.root,
@@ -618,22 +646,28 @@ where
                             };
 
                             let mut streams = SessionStreams {
-                                control_send: control_send.as_mut(),
+                                control_send: &mut control,
                                 control_recv: control_recv.as_mut(),
-                                data_send: data_send.as_mut(),
-                                data_recv: data_recv.as_mut(),
+                                data_send: &mut data_send,
+                                data_recv: &mut data_recv,
                             };
 
-                            let placed = receive_file(vfs, &recv_req, verifier, &mut streams)
-                                .await
-                                .map_err(ListenerError::TransferSession)?;
-                            placed_paths.push(placed);
+                            match receive_file(vfs, &recv_req, verifier, &mut streams).await {
+                                Ok(placed) => placed_paths.push(placed),
+                                Err(e) => {
+                                    if let TransferSessionError::Unconfirmed { placed, .. } = &e {
+                                        placed_paths.push(placed.clone());
+                                    }
+                                    return Err(ListenerError::TransferSession(e));
+                                }
+                            }
                         }
 
                         if let Err(e) = remove_partial_dir(vfs, params.root, offer.transfer_id()).await
                         {
                             eprintln!("listener: removing partial directory failed: {e}");
                         }
+                        drop(claim);
 
                         finish_and_wait_for_control_close(
                             control_send.as_mut(),
@@ -641,7 +675,7 @@ where
                         )
                         .await;
 
-                        Ok(placed_paths)
+                        Ok(Vec::new())
                     }
                     stream_res = channel.accept_bi() => {
                         let (mut browse_send, mut browse_recv) =
@@ -730,7 +764,18 @@ where
     }
     .await;
 
-    res.map_err(|error| ChannelFailure { peer, phase, error })
+    match res {
+        Ok(others) => {
+            placed_paths.extend(others);
+            Ok(placed_paths)
+        }
+        Err(error) => Err(ChannelFailure {
+            peer,
+            phase,
+            error,
+            placed: placed_paths,
+        }),
+    }
 }
 
 /// Accepts the next channel from `incoming` and handles the transfer session.
@@ -792,19 +837,19 @@ where
     F: Fn(AttestationRequest) -> Fut + Clone,
     Fut: Future<Output = Result<TrustTier, String>>,
 {
+    let inbound = &InboundTransfers::default();
     let mut in_flight = FuturesUnordered::new();
 
     let report_completion = |peer: DeviceId, outcome: Result<Vec<RelPath>, ChannelFailure>| {
-        match outcome {
-            Ok(placed) => {
-                if let Some(cb) = on_arrival {
-                    // A browse stream and a link exchange each place nothing, so an empty placement is not an arrival.
-                    if !placed.is_empty() {
-                        cb(peer, &placed);
-                    }
-                }
-            }
-            Err(failure) => eprintln!("{failure}"),
+        let placed = outcome.unwrap_or_else(|failure| {
+            eprintln!("{failure}");
+            failure.placed
+        });
+        // A browse stream and a link exchange each place nothing, so an empty placement is not an arrival.
+        if let Some(cb) = on_arrival
+            && !placed.is_empty()
+        {
+            cb(peer, &placed);
         }
     };
 
@@ -835,7 +880,7 @@ where
                         let verify_attestation = verify_attestation.clone();
                         in_flight.push(async move {
                             let peer = channel.peer();
-                            let outcome = handle_incoming_channel(
+                            let outcome = handle_channel_with_inbound(
                                 channel.as_ref(),
                                 vfs,
                                 params,
@@ -846,6 +891,7 @@ where
                                 verify_attestation,
                                 item_filter,
                                 link_service,
+                                inbound,
                             )
                             .await;
                             (peer, outcome)

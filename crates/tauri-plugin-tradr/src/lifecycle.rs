@@ -400,6 +400,7 @@ pub fn init_lifecycle<R: Runtime>(
     app.manage(known_devices);
     app.manage(brokr_state);
     app.manage(received_history);
+    app.manage(tradr_app::unfinished_sends::UnfinishedSends::default());
 
     Ok(())
 }

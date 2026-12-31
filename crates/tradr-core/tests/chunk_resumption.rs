@@ -429,3 +429,133 @@ fn missing_chunks_and_requests_skip_abandoned_chunks() {
     // Request should start from 2, as 0 is skipped and 1 is verified.
     assert_eq!(item.next_chunk_request(4), Some((ChunkIndex::new(2), 2)));
 }
+
+// What a chunk may look like to the tracker, for walking every combination.
+#[derive(Clone, Copy, PartialEq)]
+enum Fate {
+    Untouched,
+    Partial,
+    FailedOnce,
+    Abandoned,
+    Verified,
+}
+
+const FATES: [Fate; 5] = [
+    Fate::Untouched,
+    Fate::Partial,
+    Fate::FailedOnce,
+    Fate::Abandoned,
+    Fate::Verified,
+];
+
+fn item_with(fates: &[Fate]) -> ItemResumption {
+    let mut item = ItemResumption::new(
+        sample_item(),
+        fates.len() as u64 * REFERENCE_CHUNK_SIZE_BYTES,
+    );
+    for (i, fate) in fates.iter().enumerate() {
+        let idx = ChunkIndex::new(i as u64);
+        match fate {
+            Fate::Untouched => {}
+            Fate::Partial => {
+                item.record_piece(idx, 10, 100).unwrap();
+            }
+            Fate::FailedOnce => {
+                item.mark_failed(idx).unwrap();
+            }
+            Fate::Abandoned => {
+                for _ in 0..3 {
+                    item.mark_failed(idx).unwrap();
+                }
+            }
+            Fate::Verified => item.mark_verified(idx).unwrap(),
+        }
+    }
+    item
+}
+
+#[test]
+fn every_combination_of_five_chunks_requests_exactly_what_is_missing() {
+    for code in 0..5usize.pow(5) {
+        let fates: Vec<Fate> = (0..5u32).map(|i| FATES[code / 5usize.pow(i) % 5]).collect();
+        let item = item_with(&fates);
+        let wanted: Vec<u64> = (0..5)
+            .filter(|&i| !matches!(fates[i as usize], Fate::Verified | Fate::Abandoned))
+            .collect();
+
+        let missing: Vec<u64> = item.missing_chunks().iter().map(|c| c.value()).collect();
+        assert_eq!(missing, wanted, "combination {code}");
+        assert_eq!(
+            item.is_item_complete(),
+            fates.iter().all(|f| *f == Fate::Verified),
+            "combination {code}"
+        );
+        for max in 0..=6u32 {
+            let expected = wanted.first().filter(|_| max > 0).map(|&from| {
+                let run = (from..5).take_while(|c| wanted.contains(c)).count() as u32;
+                (ChunkIndex::new(from), run.min(max))
+            });
+            assert_eq!(
+                item.next_chunk_request(max),
+                expected,
+                "combination {code}, at most {max}"
+            );
+        }
+    }
+}
+
+#[test]
+fn following_the_requests_completes_every_resumable_combination_once() {
+    for code in 0..5usize.pow(5) {
+        let fates: Vec<Fate> = (0..5u32).map(|i| FATES[code / 5usize.pow(i) % 5]).collect();
+        if fates.contains(&Fate::Abandoned) {
+            continue;
+        }
+        let mut item = item_with(&fates);
+        let mut fetched = Vec::new();
+        while let Some((from, count)) = item.next_chunk_request(2) {
+            for c in from.value()..from.value() + u64::from(count) {
+                let idx = ChunkIndex::new(c);
+                assert!(
+                    item.record_piece(idx, 0, REFERENCE_CHUNK_SIZE_BYTES as u32)
+                        .unwrap()
+                );
+                item.mark_verified(idx).unwrap();
+                fetched.push(c);
+            }
+        }
+        let lost = fates.iter().filter(|f| **f != Fate::Verified).count();
+        assert_eq!(fetched.len(), lost, "combination {code}");
+        assert!(item.is_item_complete(), "combination {code}");
+        assert_eq!(item.bytes_received(), item.total_bytes());
+    }
+}
+
+// Every ordered triple of ranges over an 8-byte chunk, against a byte-by-byte model.
+#[test]
+fn overlapping_and_reordered_pieces_agree_with_a_byte_map() {
+    const LEN: u32 = 8;
+    let ranges: Vec<(u32, u32)> = (0..LEN)
+        .flat_map(|start| (start..=LEN).map(move |end| (start, end)))
+        .collect();
+    for &a in &ranges {
+        for &b in &ranges {
+            for &c in &ranges {
+                let mut item = ItemResumption::new(sample_item(), u64::from(LEN));
+                let mut map = [false; LEN as usize];
+                for (start, end) in [a, b, c] {
+                    let complete = item
+                        .record_piece(ChunkIndex::new(0), start, end - start)
+                        .unwrap();
+                    map[start as usize..end as usize].fill(true);
+                    assert_eq!(complete, map.iter().all(|x| *x), "{a:?} {b:?} {c:?}");
+                    assert_eq!(
+                        item.bytes_received(),
+                        map.iter().filter(|x| **x).count() as u64,
+                        "{a:?} {b:?} {c:?}"
+                    );
+                }
+            }
+        }
+    }
+}

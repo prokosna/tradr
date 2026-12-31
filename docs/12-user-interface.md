@@ -13,7 +13,7 @@ Main path: **Send** (files → device), **Receive** (see what arrived), **Open a
 2. The device list is headed "Send to"; tap a device.
 3. The tile shows a progress ring. Hashing shows as "Preparing… N%" (progress `status: preparing`, one event per MiB).
 4. Sends queue one at a time.
-5. Success: "Sent", then the tray clears. Failure: "Couldn't send", the files stay, and an mDNS recheck runs, so a vanished device goes offline within about 10 s and the next tap offers Send later.
+5. Success: "Sent", then the tray clears. Failure: "Couldn't send", the files stay, and an mDNS recheck runs, so a vanished device goes offline within about 10 s and the next tap offers Send later. Tapping a reachable device again continues where the transfer stopped ([04](04-protocol.md#partial-files)).
 
 The **Refresh** button in the device-list header rechecks every device (shows "Checking…" for 10 s).
 
