@@ -88,7 +88,7 @@ The Device Authorization Grant is not used: nobody has checked that Google carri
 | Link records | `links.json` (secret in key store) |
 | Known Devices | records each met peer's keys, for Deferred Delivery only. Refuses nothing |
 | Received history | app data (`received_history`) |
-| In-flight transfers | the partial files themselves; resume reads their size |
+| In-flight transfers | the partial files themselves; resume reads their size. The sender's half is in memory |
 
 There is no SQLite. Share definitions are not stored ([ADR-0024](adr/0024-one-folder-per-device-full-access.md): one folder per device).
 

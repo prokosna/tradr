@@ -14,6 +14,7 @@ use tradr_app::send::{
     TransferProgressPayload, execute_send_files, execute_send_files_with_progress,
     resolve_send_items,
 };
+use tradr_app::unfinished_sends::UnfinishedSends;
 use tradr_core::{
     Candidate, Capabilities, Clock, DomainTag, KeyBinding, KeyStore, PeerExpectation,
     REFERENCE_CHUNK_SIZE_BYTES, RelPath, RootId, Transport, TransportId, TrustTier, UnixTime,
@@ -476,6 +477,7 @@ async fn send_files_emits_preparing_progress_before_starting() {
         .await
         .expect("resolve_send_items");
 
+    let unfinished = UnfinishedSends::default();
     let mut payloads: Vec<TransferProgressPayload> = Vec::new();
     let (sent_result, rx_outcome) = tokio::join!(
         execute_send_files_with_progress(
@@ -487,6 +489,7 @@ async fn send_files_emits_preparing_progress_before_starting() {
             String::new(),
             Capabilities::DIRECT_QUIC,
             None,
+            &unfinished,
             |_| async { Ok(TrustTier::SameAccount) },
             |payload| payloads.push(payload),
         ),

@@ -2739,6 +2739,7 @@ fn channel_failure_display_is_the_printed_line() {
             count: 3,
         },
         error: ListenerError::Transport(TransportError::Closed),
+        placed: Vec::new(),
     };
     let formatted = failure.to_string();
     assert_eq!(

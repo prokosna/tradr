@@ -20,6 +20,7 @@ use crate::known_store::KnownDeviceRecorder;
 use crate::transfer::{
     SendRequest, SessionStreams, prepare_item_with_progress, send_file_with_progress,
 };
+use crate::unfinished_sends::UnfinishedSends;
 
 /// Progress payload emitted during file transfer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,6 +201,7 @@ pub async fn execute_send_files_with_progress<F, Fut, G>(
     attestation_token: String,
     capabilities: Capabilities,
     known_devices: Option<&dyn KnownDeviceRecorder>,
+    unfinished: &UnfinishedSends,
     verify_attestation: F,
     mut on_progress: G,
 ) -> Result<Vec<String>, String>
@@ -290,6 +292,19 @@ where
         prepared_items.insert(item_id, prepared);
     }
 
+    let peer = channel.peer();
+    let (transfer_id, confirmed) = unfinished.open(peer, &offer_items, transfer_id);
+    let mut sent: Vec<String> = offer_items
+        .iter()
+        .filter(|i| confirmed.contains(i.item_id()))
+        .map(|i| i.rel_path().to_string())
+        .collect();
+    offer_items.retain(|i| !confirmed.contains(i.item_id()));
+    if offer_items.is_empty() {
+        unfinished.finish(peer, transfer_id);
+        return Ok(sent);
+    }
+
     let total_bytes: u64 = offer_items.iter().map(|i| i.size()).sum();
     let offer = TransferOffer::new(transfer_id, offer_items.clone(), total_bytes, None, None)
         .map_err(|e| format!("invalid offer: {e}"))?;
@@ -310,7 +325,6 @@ where
         .for_offer(&offer)
         .map_err(|e| format!("accept validation failed: {e}"))?;
 
-    let mut sent = Vec::new();
     let negotiated_frame_bound = session.peer_max_frame_size().min(channel.max_frame_size());
 
     for item_acc in transfer_accept.items() {
@@ -396,6 +410,7 @@ where
         prepared_items.remove(offer_item.item_id());
 
         if ok {
+            unfinished.confirm(peer, transfer_id, *offer_item.item_id());
             on_progress(TransferProgressPayload {
                 transfer_id: t_id_str,
                 item_id: i_id_str,
@@ -412,6 +427,7 @@ where
         .finish()
         .await
         .map_err(|e| format!("failed to finish control stream: {e}"))?;
+    unfinished.finish(peer, transfer_id);
 
     Ok(sent)
 }
@@ -444,6 +460,7 @@ where
         attestation_token,
         capabilities,
         known_devices,
+        &UnfinishedSends::default(),
         verify_attestation,
         |_| {},
     )
