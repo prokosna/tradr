@@ -38,6 +38,13 @@ pub enum TransferSessionError {
     VerificationFailed,
     /// The source file changed size between offer preparation and transfer.
     SourceChanged,
+    /// The file is in place, but the sender could not be told.
+    Unconfirmed {
+        /// Where the file was placed.
+        placed: RelPath,
+        /// Why the confirmation failed.
+        source: Box<TransferSessionError>,
+    },
 }
 
 impl fmt::Display for TransferSessionError {
@@ -50,6 +57,9 @@ impl fmt::Display for TransferSessionError {
             Self::ProtocolViolation(msg) => write!(f, "protocol violation: {msg}"),
             Self::VerificationFailed => write!(f, "verification failed"),
             Self::SourceChanged => write!(f, "the file changed size since it was offered"),
+            Self::Unconfirmed { source, .. } => {
+                write!(f, "confirming a received file failed: {source}")
+            }
         }
     }
 }
@@ -60,6 +70,7 @@ impl std::error::Error for TransferSessionError {
             Self::Transport(e) => Some(e),
             Self::Proto(e) => Some(e),
             Self::Vfs(e) => Some(e),
+            Self::Unconfirmed { source, .. } => Some(source.as_ref()),
             Self::StreamClosed
             | Self::ProtocolViolation(_)
             | Self::VerificationFailed
@@ -338,9 +349,11 @@ async fn partial_matches(session: &ReceiveSession<'_, impl Vfs>) -> Result<bool,
 }
 
 // Only a lost connection leaves bytes worth resuming from; any other failure doubts them.
-fn is_interruption(err: &TransferSessionError) -> bool {
+fn keeps_partial(err: &TransferSessionError) -> bool {
     match err {
-        TransferSessionError::StreamClosed | TransferSessionError::Transport(_) => true,
+        TransferSessionError::StreamClosed
+        | TransferSessionError::Transport(_)
+        | TransferSessionError::Unconfirmed { .. } => true,
         TransferSessionError::Proto(_)
         | TransferSessionError::Vfs(_)
         | TransferSessionError::ProtocolViolation(_)
@@ -732,19 +745,10 @@ async fn receive_file_inner(
     let is_verified =
         resumption.is_item_complete() && (!resumed || partial_matches(session).await?);
     if !is_verified {
-        streams
-            .data_send
-            .finish()
-            .await
-            .map_err(TransferSessionError::from)?;
-        let item_complete = ItemComplete::new(session.transfer_id, session.item_id, false, None);
-        let complete_bytes = encode_item_complete_frame(&item_complete, session.max_frame_size)
-            .map_err(TransferSessionError::Proto)?;
-        streams
-            .control_send
-            .write_all(&complete_bytes)
-            .await
-            .map_err(TransferSessionError::from)?;
+        // A lost link here must not pass for an interruption, which would keep the bad bytes.
+        if let Err(e) = report_item(session, streams, None).await {
+            eprintln!("transfer: reporting a damaged file failed: {e}");
+        }
         return Err(TransferSessionError::VerificationFailed);
     }
 
@@ -756,25 +760,27 @@ async fn receive_file_inner(
     )
     .await?;
 
-    // The file has arrived whether or not the sender hears of it.
-    if let Err(e) = report_placed(session, streams, &final_path).await {
-        eprintln!("transfer: confirming a received file failed: {e}");
+    match report_item(session, streams, Some(&final_path)).await {
+        Ok(()) => Ok(final_path),
+        Err(e) => Err(TransferSessionError::Unconfirmed {
+            placed: final_path,
+            source: Box::new(e),
+        }),
     }
-
-    Ok(final_path)
 }
 
-async fn report_placed(
+// Tells the sender where the item was placed, or that it did not verify.
+async fn report_item(
     session: &ReceiveSession<'_, impl Vfs>,
     streams: &mut SessionStreams<'_>,
-    final_path: &RelPath,
+    placed: Option<&RelPath>,
 ) -> Result<(), TransferSessionError> {
     streams.data_send.finish().await?;
     let item_complete = ItemComplete::new(
         session.transfer_id,
         session.item_id,
-        true,
-        Some(final_path.clone()),
+        placed.is_some(),
+        placed.cloned(),
     );
     let complete_bytes = encode_item_complete_frame(&item_complete, session.max_frame_size)?;
     streams.control_send.write_all(&complete_bytes).await?;
@@ -811,7 +817,7 @@ pub async fn receive_file(
     let res = receive_file_inner(&session, streams).await;
 
     if let Err(e) = &res
-        && !is_interruption(e)
+        && !keeps_partial(e)
         && let Err(clean_err) =
             cleanup_partial(vfs, request.root, &partial_file_rel, &partial_dir).await
     {
@@ -828,6 +834,7 @@ pub async fn receive_file(
 mod tests {
     use super::*;
     use crate::test_recv::CountingRecvStream;
+    use tradr_core::BoxFuture;
 
     #[tokio::test]
     async fn read_frame_refuses_oversized_announcement_before_payload() {
@@ -849,5 +856,77 @@ mod tests {
         }
         // Distinguishes prefix refusal from decoder-side refusal after payload read.
         assert_eq!(stream.read_count(), 1);
+    }
+
+    struct Dead;
+
+    impl SendStream for Dead {
+        fn write_all<'a>(&'a mut self, _: &'a [u8]) -> BoxFuture<'a, Result<(), TransportError>> {
+            Box::pin(async { Err(TransportError::Closed) })
+        }
+        fn finish<'a>(&'a mut self) -> BoxFuture<'a, Result<(), TransportError>> {
+            Box::pin(async { Err(TransportError::Closed) })
+        }
+    }
+
+    // Receives a file whose bytes are all on disk already, with nobody left to tell.
+    async fn finish_alone(on_disk: &[u8]) -> (Result<RelPath, TransferSessionError>, Vec<bool>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vfs = tradr_vfs::NativeVfs::new();
+        let root = RootId::new(1);
+        vfs.register_root(root, dir.path().to_path_buf(), false)
+            .expect("register root");
+        let transfer_id = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f"
+            .parse()
+            .expect("transfer id");
+        let item_id = ItemId::new("item").expect("item id");
+        let partial = dir
+            .path()
+            .join(partial_file_rel_path(transfer_id, &item_id).as_str());
+        std::fs::create_dir_all(partial.parent().expect("parent")).expect("create");
+        std::fs::write(&partial, on_disk).expect("write");
+
+        let dest = RelPath::new("doc.txt").expect("dest");
+        let request = ReceiveRequest {
+            root,
+            dest_rel_path: &dest,
+            total_bytes: 4,
+            content_hash: &ContentHash::from_bytes(*blake3::hash(b"good").as_bytes()),
+            transfer_id,
+            item_id,
+            max_frame_size: 1024,
+        };
+        let mut streams = SessionStreams {
+            control_send: &mut Dead,
+            control_recv: &mut CountingRecvStream::new(Vec::new()),
+            data_send: &mut Dead,
+            data_recv: &mut CountingRecvStream::new(Vec::new()),
+        };
+        let verifier = tradr_integrity::BaoVerifier;
+        let received = receive_file(&vfs, &request, &verifier, &mut streams).await;
+        let exists = vec![partial.exists(), dir.path().join("doc.txt").exists()];
+        (received, exists)
+    }
+
+    #[tokio::test]
+    async fn a_file_placed_without_the_sender_hearing_of_it_is_still_named() {
+        let (received, exists) = finish_alone(b"good").await;
+        match received {
+            Err(TransferSessionError::Unconfirmed { placed, .. }) => {
+                assert_eq!(placed.as_str(), "doc.txt");
+            }
+            other => panic!("expected an unconfirmed file, got {other:?}"),
+        }
+        assert_eq!(exists, [false, true]);
+    }
+
+    #[tokio::test]
+    async fn damaged_bytes_are_discarded_even_when_the_link_is_gone_too() {
+        let (received, exists) = finish_alone(b"baad").await;
+        assert!(
+            matches!(received, Err(TransferSessionError::VerificationFailed)),
+            "{received:?}"
+        );
+        assert_eq!(exists, [false, false]);
     }
 }

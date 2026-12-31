@@ -140,6 +140,8 @@ struct Channel {
     peer: DeviceId,
     opened: AtomicU64,
     link: Arc<Link>,
+    /// Carries what the other end writes on the Control stream.
+    replies: Arc<Link>,
     to_peer: mpsc::Sender<StreamPair>,
     from_peer: tokio::sync::Mutex<mpsc::Receiver<StreamPair>>,
 }
@@ -172,7 +174,7 @@ impl SecureChannel for Channel {
             let far: StreamPair = (
                 Box::new(Tx {
                     to: Some(to_a),
-                    link: None,
+                    link: (!is_data).then(|| self.replies.clone()),
                 }),
                 rx(from_a),
             );
@@ -307,12 +309,17 @@ impl Pair {
     }
 
     fn connect(&self, link: &Arc<Link>) -> (Channel, Channel) {
+        self.connect_with_replies(link, &Link::healthy())
+    }
+
+    fn connect_with_replies(&self, link: &Arc<Link>, replies: &Arc<Link>) -> (Channel, Channel) {
         let (to_receiver, from_sender) = mpsc::channel(16);
         let (to_sender, from_receiver) = mpsc::channel(16);
         let near = Channel {
             peer: self.receiver.identity.device_id(),
             opened: AtomicU64::new(0),
             link: link.clone(),
+            replies: replies.clone(),
             to_peer: to_receiver,
             from_peer: tokio::sync::Mutex::new(from_receiver),
         };
@@ -320,6 +327,7 @@ impl Pair {
             peer: self.sender.identity.device_id(),
             opened: AtomicU64::new(0),
             link: Link::healthy(),
+            replies: Link::healthy(),
             to_peer: to_sender,
             from_peer: tokio::sync::Mutex::new(from_sender),
         };
@@ -656,6 +664,7 @@ async fn a_retry_takes_over_from_a_session_still_waiting_on_the_dead_link() {
     let (retry, stale) = tokio::join!(pair.attempt(Link::healthy(), &files), stale);
     assert!(retry.sent.is_ok(), "{:?}", retry.sent);
     assert_eq!(retry.received.expect("received").len(), 1);
+    assert_eq!(retry.chunks, ["b.bin"], "the kept chunks were sent again");
     let failure = stale.expect_err("superseded");
     assert_eq!(failure.placed, vec![RelPath::new("a.txt").unwrap()]);
     assert_eq!(pair.receiver.names(), files);
@@ -664,7 +673,35 @@ async fn a_retry_takes_over_from_a_session_still_waiting_on_the_dead_link() {
 }
 
 #[tokio::test]
+async fn a_file_placed_as_the_link_dies_is_reported_though_the_sender_never_hears() {
+    let pair = Pair::new();
+    std::fs::write(pair.sender.path("a.txt"), content(100, 15)).expect("write");
+    let replies = Link::healthy();
+    let (near, far) = pair.connect_with_replies(&Link::healthy(), &replies);
+    let files = ["a.txt"];
+    let ((sent, _), _) = tokio::join!(pair.send(near, &files), pair.receive(&far));
+    sent.expect("measured send");
+    let all_replies = replies.sent.load(Ordering::SeqCst);
+
+    let pair = Pair::new();
+    std::fs::write(pair.sender.path("a.txt"), content(100, 15)).expect("write");
+    let replies = Link::dying_after(all_replies - 1, Death::Closed);
+    let (near, far) = pair.connect_with_replies(&Link::healthy(), &replies);
+    let ((sent, _), received) = tokio::join!(pair.send(near, &files), pair.receive(&far));
+    assert!(sent.is_err());
+    let failure = received.expect_err("the confirmation was lost");
+    assert_eq!(failure.placed, vec![RelPath::new("a.txt").unwrap()]);
+    assert_eq!(pair.receiver.names(), files);
+}
+
+#[tokio::test]
 async fn every_placed_file_is_reported_once_across_an_interruption() {
+    for death in [Death::Closed, Death::Silent] {
+        arrivals_across(death).await;
+    }
+}
+
+async fn arrivals_across(death: Death) {
     let (a, b) = (content(100, 13), content(MIB, 14));
     let cut = data_bytes_of_a_whole_transfer("a.txt", &a).await + 500;
     let pair = Pair::new();
@@ -694,9 +731,11 @@ async fn every_placed_file_is_reported_once_across_an_interruption() {
         None,
         Some(&on_arrival),
     );
+    // Outlives the retry, because dropping a silent link would close what it holds open.
+    let links = [Link::dying_after(cut, death), Link::healthy()];
     let sending = async {
-        for link in [Link::dying_after(cut, Death::Closed), Link::healthy()] {
-            let (near, far) = pair.connect(&link);
+        for link in &links {
+            let (near, far) = pair.connect(link);
             channels.send(Box::new(far)).await.expect("listening");
             let (sent, _) = pair.send(near, &files).await;
             assert_eq!(sent.is_ok(), link.allowance == u64::MAX);

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
-use tradr_core::{BoxFuture, DeviceId, RecvStream, TransferId, TransportError};
+use tradr_core::{BoxFuture, DeviceId, RecvStream, SendStream, TransferId, TransportError};
 
 type Key = (DeviceId, TransferId);
 
@@ -52,7 +52,12 @@ impl InboundTransfers {
             newest: slot.newest.subscribe(),
             turn: None,
         };
-        let turn = slot.turn.acquire_owned().await;
+        // Turns come in order, so a retry already overtaken would otherwise get one first.
+        let turn = tokio::select! {
+            biased;
+            () = claim.superseded() => return Err(TransportError::Closed),
+            turn = slot.turn.acquire_owned() => turn,
+        };
         claim.turn = Some(turn.map_err(|_| TransportError::Closed)?);
         Ok(claim)
     }
@@ -85,6 +90,22 @@ impl InboundClaim<'_> {
     pub fn guard<'s>(&'s self, inner: &'s mut dyn RecvStream) -> GuardedRecv<'s> {
         GuardedRecv { claim: self, inner }
     }
+
+    /// Like [`guard`](Self::guard), for the sending half.
+    pub fn guard_send<'s>(&'s self, inner: &'s mut dyn SendStream) -> GuardedSend<'s> {
+        GuardedSend { claim: self, inner }
+    }
+
+    async fn until_superseded<T>(
+        &self,
+        io: impl Future<Output = Result<T, TransportError>>,
+    ) -> Result<T, TransportError> {
+        tokio::select! {
+            biased;
+            () = self.superseded() => Err(TransportError::Closed),
+            done = io => done,
+        }
+    }
 }
 
 impl Drop for InboundClaim<'_> {
@@ -109,13 +130,23 @@ pub struct GuardedRecv<'s> {
 
 impl RecvStream for GuardedRecv<'_> {
     fn read<'a>(&'a mut self, buf: &'a mut [u8]) -> BoxFuture<'a, Result<usize, TransportError>> {
-        Box::pin(async move {
-            tokio::select! {
-                biased;
-                () = self.claim.superseded() => Err(TransportError::Closed),
-                read = self.inner.read(buf) => read,
-            }
-        })
+        Box::pin(self.claim.until_superseded(self.inner.read(buf)))
+    }
+}
+
+/// A send stream that fails as closed once its claim is superseded.
+pub struct GuardedSend<'s> {
+    claim: &'s InboundClaim<'s>,
+    inner: &'s mut dyn SendStream,
+}
+
+impl SendStream for GuardedSend<'_> {
+    fn write_all<'a>(&'a mut self, buf: &'a [u8]) -> BoxFuture<'a, Result<(), TransportError>> {
+        Box::pin(self.claim.until_superseded(self.inner.write_all(buf)))
+    }
+
+    fn finish<'a>(&'a mut self) -> BoxFuture<'a, Result<(), TransportError>> {
+        Box::pin(self.claim.until_superseded(self.inner.finish()))
     }
 }
 
@@ -172,5 +203,53 @@ mod tests {
         drop(second);
         drop(first);
         assert!(transfers.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_claim_superseded_while_waiting_gives_up_before_its_turn() {
+        let transfers = InboundTransfers::default();
+        let first = transfers.claim(device(1), transfer()).await.expect("claim");
+        let mut second = Box::pin(transfers.claim(device(1), transfer()));
+        assert!(second.as_mut().now_or_never().is_none());
+        let mut third = Box::pin(transfers.claim(device(1), transfer()));
+        assert!(third.as_mut().now_or_never().is_none());
+
+        assert!(matches!(
+            second.as_mut().now_or_never(),
+            Some(Err(TransportError::Closed))
+        ));
+        drop(first);
+        assert!(third.await.is_ok());
+        assert!(transfers.lock().is_empty());
+    }
+
+    struct Stuck;
+
+    impl SendStream for Stuck {
+        fn write_all<'a>(&'a mut self, _: &'a [u8]) -> BoxFuture<'a, Result<(), TransportError>> {
+            Box::pin(std::future::pending())
+        }
+        fn finish<'a>(&'a mut self) -> BoxFuture<'a, Result<(), TransportError>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    // A dead link stops acknowledging, so a write can wait as long as a read.
+    #[tokio::test]
+    async fn a_write_stuck_on_the_dead_link_ends_when_superseded() {
+        let transfers = InboundTransfers::default();
+        let first = transfers.claim(device(1), transfer()).await.expect("claim");
+        let mut stuck = Stuck;
+        let mut guarded = first.guard_send(&mut stuck);
+        assert!(guarded.write_all(b"x").now_or_never().is_none());
+
+        let mut second = Box::pin(transfers.claim(device(1), transfer()));
+        assert!(second.as_mut().now_or_never().is_none());
+        for ended in [
+            guarded.write_all(b"x").now_or_never(),
+            guarded.finish().now_or_never(),
+        ] {
+            assert!(matches!(ended, Some(Err(TransportError::Closed))));
+        }
     }
 }
