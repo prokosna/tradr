@@ -66,6 +66,7 @@ pub fn init<R: Runtime>(
             commands::remove_static_peer,
             commands::list_static_peers,
             commands::pick_files_to_send,
+            commands::take_shared_files,
             commands::receive_service_status,
             link_commands::open_link_invite,
             link_commands::reply_to_link_invite,
@@ -95,12 +96,14 @@ pub fn init<R: Runtime>(
             brokr_commands::list_deliveries,
         ])
         .setup(move |app, _api| {
+            let shared = Arc::new(tradr_app::share::SharedFiles::default());
+            app.manage(shared.clone());
             #[cfg(target_os = "android")]
             let adopted = Arc::new(tradr_app::adopted::AdoptedFiles::new());
             #[cfg(target_os = "android")]
             app.manage(adopted.clone());
             #[cfg(target_os = "android")]
-            let handle = android::demonstrate_bidirectional_calls(_api, adopted)?;
+            let handle = android::demonstrate_bidirectional_calls(_api, adopted, shared)?;
 
             let identity_state = identity::init_identity_state(app);
             let sign_in_state = Arc::new(SignInState::empty());

@@ -258,3 +258,23 @@ async fn resolve_collision_numbers_existing_files() {
     let res2 = resolve_collision(&vfs, root, &rel).await.unwrap();
     assert_eq!(res2.as_str(), "photo (3).jpg");
 }
+
+// No peer may place a file here that this device would then refuse to show.
+#[test]
+fn a_destination_on_the_deny_list_is_refused() {
+    for name in [
+        ".env",
+        ".ssh/authorized_keys",
+        "keys/server.key",
+        ".docker/config.json",
+        ".tradr-partial/stash/x.bin",
+        ".env.",
+    ] {
+        assert_eq!(
+            sanitize_destination_path(name),
+            Err(SanitizationError::DeniedName),
+            "{name}"
+        );
+    }
+    assert!(sanitize_destination_path("docs/environment.md").is_ok());
+}

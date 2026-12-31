@@ -220,6 +220,18 @@ impl JwksFetch for SilentFetch {
     }
 }
 
+// A provider whose answer comes after the person withdrew the invite.
+struct ClosingFetch(Arc<LinkInviteState>);
+
+impl JwksFetch for ClosingFetch {
+    fn fetch<'a>(&'a self, _jwks_uri: &'a str) -> BoxFuture<'a, Result<Vec<u8>, String>> {
+        Box::pin(async move {
+            self.0.close();
+            Ok(document(&[published_key(KID)]))
+        })
+    }
+}
+
 #[derive(Default)]
 struct MemoryStore {
     slots: Mutex<Vec<(String, Vec<u8>)>>,
@@ -1053,4 +1065,84 @@ async fn closing_the_window_declines_the_exchange_in_it() {
         tradr_app::link_exchange::LinkOutcome::Declined { .. }
     ));
     assert!(f.registry.lock().expect("not poisoned").links().is_empty());
+}
+
+#[tokio::test]
+async fn closing_the_window_during_verification_asks_nobody() {
+    let alice = identity(1);
+    let bob = identity(2);
+    let invites = Arc::new(LinkInviteState::new());
+    let trust = PeerTrust::new(profile(), Arc::new(ClosingFetch(invites.clone())));
+    let (f, _dir) = fixture_trusting(trust, invites, Arc::new(SilentSink));
+    f.invites
+        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .expect("nothing is pending");
+
+    let mut send = RecordingSend {
+        written: f.written.clone(),
+    };
+    let mut exchange = f.service.serve(
+        &mut send,
+        a_reply(invite_id(9), &bob, half(0xB2)),
+        bob.device_id(),
+        MAX_FRAME,
+    );
+    let Poll::Ready(outcome) = poll_once(exchange.as_mut()) else {
+        panic!("a withdrawn invite must not wait for anybody");
+    };
+    assert!(matches!(
+        outcome,
+        Ok(tradr_app::link_exchange::LinkOutcome::Declined { .. })
+    ));
+    drop(exchange);
+
+    assert!(f.registry.lock().expect("not poisoned").links().is_empty());
+    f.invites
+        .open(an_invite(&alice, invite_id(4), half(0xC3)))
+        .expect("the window is free again");
+}
+
+// The approval is taken before the exchange runs again, and the account switch
+// that closes the window can fall in between.
+#[tokio::test]
+async fn closing_the_window_after_an_approval_records_nothing() {
+    let alice = identity(1);
+    let bob = identity(2);
+    let invites = Arc::new(LinkInviteState::new());
+    let (f, _dir) = fixture(invites, Arc::new(UnansweringSink));
+    f.invites
+        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .expect("nothing is pending");
+
+    let mut send = RecordingSend {
+        written: f.written.clone(),
+    };
+    let mut exchange = f.service.serve(
+        &mut send,
+        a_reply(invite_id(9), &bob, half(0xB2)),
+        bob.device_id(),
+        MAX_FRAME,
+    );
+    assert!(poll_once(exchange.as_mut()).is_pending());
+    let shown = f.invites.pending().expect("the proposal is parked");
+    f.invites
+        .answer(&shown.link_id, LinkDecision::Approve)
+        .expect("the proposal on the screen is answerable");
+    f.invites.close();
+
+    let outcome = exchange.await;
+    assert!(
+        !matches!(
+            outcome,
+            Ok(tradr_app::link_exchange::LinkOutcome::Linked(_))
+        ),
+        "a withdrawn invite linked"
+    );
+    assert!(f.registry.lock().expect("not poisoned").links().is_empty());
+    assert!(f.secrets.slots.lock().expect("not poisoned").is_empty());
+    let written = f.written.lock().expect("not poisoned").clone();
+    assert!(
+        approve_frame_in(&written).is_none(),
+        "the other device was told yes"
+    );
 }

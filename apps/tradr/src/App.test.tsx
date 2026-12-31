@@ -14,9 +14,15 @@ import { App } from "./App.js";
 import {
 	fixtureCommands,
 	fixtureKnownDevices,
+	fixtureSharedFiles,
 	resetFixtureReceived,
 } from "./preview/fixtures.js";
-import type { SharedFilePayload, ShareIntent } from "./types.js";
+import type { SharedFilePayload } from "./types.js";
+
+async function share({ files }: { files: SharedFilePayload[] }): Promise<void> {
+	fixtureSharedFiles.push(...files);
+	await emit("share-intent");
+}
 
 describe("App component", () => {
 	const recordedCalls: { cmd: string; payload?: unknown }[] = [];
@@ -30,6 +36,7 @@ describe("App component", () => {
 		customHandlers = {};
 		window.location.hash = "";
 		resetFixtureReceived();
+		fixtureSharedFiles.length = 0;
 		mockIPC(
 			async (cmd: string, payload?: unknown) => {
 				recordedCalls.push({ cmd, payload });
@@ -83,12 +90,8 @@ describe("App component", () => {
 			},
 		];
 
-		const intent: ShareIntent = {
-			files: stagedFiles,
-		};
-
 		await act(async () => {
-			await emit("share-intent", intent);
+			await share({ files: stagedFiles });
 		});
 
 		expect(screen.getByRole("heading", { name: "Send to" })).toBeDefined();
@@ -111,13 +114,36 @@ describe("App component", () => {
 		expect(screen.getByRole("button", { name: "Select files" })).toBeDefined();
 	});
 
-	it("sends a share nowhere until a device is chosen, even when it names one", async () => {
+	it("shows a share that arrived before the app was listening", async () => {
+		fixtureSharedFiles.push({
+			name: "photo.jpg",
+			size: 1024,
+			cachePath: null,
+			adoptedId: "adopted-1",
+		});
+
+		render(<App />);
+
+		await screen.findByRole("heading", { name: "Send to" });
+		fireEvent.click(await screen.findByText("Pixel 8"));
+		await waitFor(() => {
+			expect(recordedCalls).toContainEqual({
+				cmd: "plugin:tradr|send_files",
+				payload: {
+					peerId: "dev-pixel-8",
+					files: [],
+					adoptedIds: ["adopted-1"],
+				},
+			});
+		});
+	});
+
+	it("sends a share nowhere until a device is chosen", async () => {
 		render(<App />);
 		await screen.findByText("Pixel 8");
 
 		await act(async () => {
-			await emit("share-intent", {
-				targetDevice: "dev-pixel-8",
+			await share({
 				files: [
 					{
 						name: "photo.jpg",
@@ -150,7 +176,7 @@ describe("App component", () => {
 		await screen.findByText("ThinkPad");
 
 		await act(async () => {
-			await emit("share-intent", {
+			await share({
 				files: [
 					{
 						name: "first.txt",
@@ -165,7 +191,7 @@ describe("App component", () => {
 		fireEvent.click(screen.getByText("Pixel 8"));
 
 		await act(async () => {
-			await emit("share-intent", {
+			await share({
 				files: [
 					{
 						name: "second.txt",
@@ -200,7 +226,7 @@ describe("App component", () => {
 		await screen.findByText("Pixel 8");
 
 		await act(async () => {
-			await emit("share-intent", {
+			await share({
 				files: [
 					{
 						name: "photo.jpg",
@@ -257,7 +283,7 @@ describe("App component", () => {
 		await screen.findByText("Pixel 8");
 
 		await act(async () => {
-			await emit("share-intent", {
+			await share({
 				files: [
 					{
 						name: "important-document.pdf",
@@ -802,7 +828,7 @@ describe("App component", () => {
 		await screen.findByText("ThinkPad");
 
 		await act(async () => {
-			await emit("share-intent", {
+			await share({
 				files: [
 					{
 						name: "first.txt",
@@ -817,7 +843,7 @@ describe("App component", () => {
 		fireEvent.click(screen.getByText("Pixel 8"));
 
 		await act(async () => {
-			await emit("share-intent", {
+			await share({
 				files: [
 					{
 						name: "second.txt",
@@ -896,7 +922,7 @@ describe("App component", () => {
 		await screen.findByText("ThinkPad");
 
 		await act(async () => {
-			await emit("share-intent", {
+			await share({
 				files: [
 					{
 						name: "first.txt",
@@ -911,7 +937,7 @@ describe("App component", () => {
 		fireEvent.click(screen.getByText("Pixel 8"));
 
 		await act(async () => {
-			await emit("share-intent", {
+			await share({
 				files: [
 					{
 						name: "second.txt",
@@ -985,7 +1011,7 @@ describe("App component", () => {
 		await screen.findByText("Pixel 8");
 
 		await act(async () => {
-			await emit("share-intent", {
+			await share({
 				files: [
 					{
 						name: "first.txt",
@@ -1000,7 +1026,7 @@ describe("App component", () => {
 		fireEvent.click(screen.getByText("Pixel 8"));
 
 		await act(async () => {
-			await emit("share-intent", {
+			await share({
 				files: [
 					{
 						name: "second.txt",
@@ -1176,7 +1202,7 @@ describe("App component", () => {
 		await screen.findByText("Offline Tablet");
 
 		await act(async () => {
-			await emit("share-intent", {
+			await share({
 				files: [
 					{
 						name: "offline-notes.txt",
@@ -1243,7 +1269,7 @@ describe("App component", () => {
 		await screen.findByText("Offline Tablet");
 
 		await act(async () => {
-			await emit("share-intent", {
+			await share({
 				files: [
 					{
 						name: "offline-notes.txt",
@@ -1287,7 +1313,7 @@ describe("App component", () => {
 		await screen.findByText("Offline Tablet");
 
 		await act(async () => {
-			await emit("share-intent", {
+			await share({
 				files: [
 					{
 						name: "doc.txt",

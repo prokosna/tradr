@@ -13,10 +13,10 @@ use futures_util::StreamExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tradr_app::brokr::{
-    BrokrApi, BrokrError, BrokrSettings, ByteStream, CollectContext, HttpBrokrApi, JoinToken,
-    OutboxState, PlacedDeliveries, RegisterRequest, Session, clear_join_token, clear_session,
-    clear_settings, collect_once, load_join_token, load_session, load_settings, save_join_token,
-    save_session, save_settings,
+    BrokrApi, BrokrError, BrokrSettings, ByteStream, CollectContext, CollectReport, HttpBrokrApi,
+    JoinToken, OutboxState, PlacedDeliveries, RegisterRequest, Session, clear_join_token,
+    clear_session, clear_settings, collect_once, load_join_token, load_session, load_settings,
+    save_join_token, save_session, save_settings,
 };
 use tradr_app::peer_trust::PeerTrust;
 use tradr_core::{DeviceId, KeyStore, RelPath, RootId};
@@ -464,7 +464,8 @@ fn collecting_is_a_send_future() {
     let api = HttpBrokrApi::new("http://127.0.0.1:1").expect("adapter");
     let session = session();
 
-    assert_send(collect_once(&api, &session, &ctx));
+    let mut report = CollectReport::default();
+    assert_send(collect_once(&api, &session, &ctx, &mut report));
 }
 
 #[test]

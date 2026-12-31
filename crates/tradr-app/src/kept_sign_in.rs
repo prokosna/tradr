@@ -4,7 +4,7 @@ use std::path::Path;
 
 use tradr_core::UnixTime;
 
-use crate::atomic::{Access, write_atomic_with};
+use crate::atomic::write_atomic;
 
 /// How long a kept ID token may be reused before interactive sign-in is required.
 pub const SIGN_IN_REUSE_LIMIT_SECS: u64 = 21 * 24 * 60 * 60;
@@ -41,6 +41,6 @@ pub fn load_kept_token(path: &Path) -> Result<Option<String>, String> {
 
 /// Writes the ID token to a temporary sibling file and renames it over the target path.
 pub fn keep_token(path: &Path, id_token: &str) -> Result<(), String> {
-    write_atomic_with(path, id_token.as_bytes(), Access::OwnerOnly)
+    write_atomic(path, id_token.as_bytes())
         .map_err(|e| format!("could not keep the sign-in at {}: {e}", path.display()))
 }

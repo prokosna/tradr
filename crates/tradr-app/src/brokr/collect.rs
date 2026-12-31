@@ -76,19 +76,20 @@ fn partial_path(dir: &RelPath, index: usize) -> Result<RelPath, BrokrError> {
 /// Collects every delivery waiting in the inbox, oldest first. A failure to
 /// reach the Brokr ends the pass. One to write locally leaves that delivery in
 /// place and is the answer once the others were tried. A delivery that cannot
-/// verify is acknowledged and reported instead.
+/// verify is acknowledged and reported instead. `report` holds what was done
+/// even when the answer is an error.
 pub async fn collect_once<V: Vfs>(
     api: &dyn BrokrApi,
     session: &Session,
     ctx: &CollectContext<'_, V>,
-) -> Result<CollectReport, BrokrError> {
+    report: &mut CollectReport,
+) -> Result<(), BrokrError> {
     let mut entries = api.inbox(session).await?;
     entries.sort_by_key(|e| e.uploaded_at);
 
     let listed: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
     ctx.placed.retain_listed(&listed).map_err(local)?;
 
-    let mut report = CollectReport::default();
     let mut failed = None;
     for entry in &entries {
         match collect_delivery(api, session, ctx, entry).await {
@@ -106,7 +107,7 @@ pub async fn collect_once<V: Vfs>(
     }
     match failed {
         Some(e) => Err(e),
-        None => Ok(report),
+        None => Ok(()),
     }
 }
 
@@ -263,13 +264,17 @@ async fn take_back<V: Vfs>(
     dir: &RelPath,
     placed: &[RelPath],
 ) -> Result<(), BrokrError> {
+    let mut failed = None;
     for (index, path) in placed.iter().enumerate() {
-        ctx.vfs
-            .rename_no_replace(ctx.root, path, &partial_path(dir, index)?)
-            .await
-            .map_err(local)?;
+        let back = partial_path(dir, index)?;
+        match ctx.vfs.rename_no_replace(ctx.root, path, &back).await {
+            Ok(()) | Err(VfsError::NotFound) => {}
+            Err(e) => {
+                failed.get_or_insert(local(e));
+            }
+        }
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 async fn apply<V: Vfs>(

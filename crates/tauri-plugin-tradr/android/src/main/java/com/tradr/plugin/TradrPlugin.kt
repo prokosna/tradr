@@ -69,6 +69,8 @@ class TradrPlugin(private val activity: Activity) : Plugin(activity) {
     override fun onResume() {
         super.onResume()
         startReceiveService()
+        // An activity created anew for a share gets no onNewIntent.
+        forwardPendingShares()
     }
 
     // Allowed only with the Activity in the foreground; repeating it on a running

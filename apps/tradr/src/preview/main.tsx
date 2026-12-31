@@ -6,6 +6,7 @@ import {
 	activeScenario,
 	fixtureCommands,
 	fixtureReceivedFilesPayload,
+	fixtureSharedFiles,
 } from "./fixtures.js";
 /* stylesheet */ import "../styles.css";
 
@@ -80,21 +81,20 @@ if (activeScenario === "signed-in" || activeScenario === "brokr") {
 
 if (activeScenario === "share") {
 	await shareIntentSubscribed;
-	await emit("share-intent", {
-		files: [
-			{
-				name: "quarterly-report.pdf",
-				size: 2457600,
-				cachePath: "/tmp/quarterly-report.pdf",
-				adoptedId: null,
-			},
-			{
-				name: "team-photo.jpg",
-				size: 4194304,
-				cachePath: "/tmp/team-photo.jpg",
-				adoptedId: null,
-			},
-		],
-	});
+	fixtureSharedFiles.push(
+		{
+			name: "quarterly-report.pdf",
+			size: 2457600,
+			cachePath: "/tmp/quarterly-report.pdf",
+			adoptedId: null,
+		},
+		{
+			name: "team-photo.jpg",
+			size: 4194304,
+			cachePath: "/tmp/team-photo.jpg",
+			adoptedId: null,
+		},
+	);
+	await emit("share-intent");
 	await new Promise((resolve) => setTimeout(resolve, 300));
 }

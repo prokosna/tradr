@@ -1,5 +1,7 @@
 //! Shared file definitions for platform intent payloads (WI-M2-002, WI-M2-003, WI-M2-004).
 
+use std::sync::Mutex;
+
 use serde::{Deserialize, Serialize};
 
 /// A shared file entry received from the platform share sheet.
@@ -29,6 +31,33 @@ pub struct ShareIntent {
     /// The files, opened or copied before the sharing app's grant ran out.
     #[serde(default)]
     pub files: Vec<SharedFilePayload>,
+}
+
+/// Shared files waiting for the front end, which asks for them once it is listening. A share
+/// can start the app, so it often arrives before there is anything to show it.
+#[derive(Default)]
+pub struct SharedFiles {
+    waiting: Mutex<Vec<SharedFilePayload>>,
+}
+
+impl SharedFiles {
+    /// Adds the files of one share.
+    pub fn add(&self, files: Vec<SharedFilePayload>) {
+        self.waiting
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .extend(files);
+    }
+
+    /// Hands over everything waiting, once.
+    pub fn take(&self) -> Vec<SharedFilePayload> {
+        std::mem::take(
+            &mut *self
+                .waiting
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
+    }
 }
 
 /// Result payload from picking files to send via the platform document picker.

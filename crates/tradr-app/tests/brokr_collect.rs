@@ -17,8 +17,8 @@ use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature as EcdsaSignature, VerifyingKey};
 use tradr_app::brokr::{
     BrokrApi, BrokrError, BrokrFuture, BrokrInfo, ByteStream, Challenge, CollectContext,
-    DeliveryId, InboxEntry, OutboxEntry, PlacedDeliveries, PlacedError, RegisterRequest, Session,
-    collect_once, register,
+    CollectReport, DeliveryId, InboxEntry, OutboxEntry, PlacedDeliveries, PlacedError,
+    RegisterRequest, Session, collect_once, register,
 };
 use tradr_app::peer_trust::PeerTrust;
 use tradr_core::{
@@ -266,6 +266,7 @@ struct Fixture {
     recipient_store: SoftwareKeyStore,
     recipient: PublicIdentity,
     arrivals: Mutex<Vec<(DeviceId, Vec<String>)>>,
+    last_counts: Mutex<(usize, usize)>,
 }
 
 impl Fixture {
@@ -284,7 +285,13 @@ impl Fixture {
             recipient_store: device_store(2),
             recipient: identity(2),
             arrivals: Mutex::new(Vec::new()),
+            last_counts: Mutex::new((0, 0)),
         }
+    }
+
+    // What the last pass delivered and refused, known even when it ended in an error.
+    fn last_counts(&self) -> (usize, usize) {
+        *self.last_counts.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn arrivals(&self) -> Vec<(DeviceId, Vec<String>)> {
@@ -298,7 +305,7 @@ impl Fixture {
         &self,
         api: &FakeBrokr,
         trust: &PeerTrust,
-    ) -> Result<tradr_app::brokr::CollectReport, BrokrError> {
+    ) -> Result<CollectReport, BrokrError> {
         self.collect_linked(api, trust, &[]).await
     }
 
@@ -307,7 +314,7 @@ impl Fixture {
         api: &FakeBrokr,
         trust: &PeerTrust,
         linked: &[AccountId],
-    ) -> Result<tradr_app::brokr::CollectReport, BrokrError> {
+    ) -> Result<CollectReport, BrokrError> {
         let clock = clock_at(NOW);
         let agree = |peer: &_| self.recipient_store.agree(peer);
         let own = own_account();
@@ -329,7 +336,12 @@ impl Fixture {
             on_arrival: &on_arrival,
             placed: &self.placed,
         };
-        collect_once(api, &Session::new("session-token".to_string()), &ctx).await
+        let mut report = CollectReport::default();
+        let session = Session::new("session-token".to_string());
+        let outcome = collect_once(api, &session, &ctx, &mut report).await;
+        *self.last_counts.lock().unwrap_or_else(|p| p.into_inner()) =
+            (report.delivered, report.refused.len());
+        outcome.map(|()| report)
     }
 
     fn assert_nothing_left_but_empty_staging(&self) {
@@ -484,18 +496,40 @@ async fn a_file_that_cannot_be_placed_does_not_hold_up_later_deliveries() {
     let fine = sealed(1, &fixture.recipient, &[("fine.txt", b"arrives")]);
     let api = FakeBrokr::new()
         .holding("ee01", 1, stuck)
-        .holding("ee02", 2, fine);
+        .holding("ee02", 2, fine)
+        .holding("ee03", 3, b"not an envelope".to_vec());
     let (trust, _) = trust(true);
 
     let outcome = fixture.collect(&api, &trust).await;
 
     assert!(matches!(outcome, Err(BrokrError::Local(_))), "{outcome:?}");
     assert_eq!(read(fixture.dir.path(), "fine.txt"), b"arrives");
-    assert_eq!(api.acknowledged(), vec!["ee02".to_string()]);
+    assert_eq!(
+        api.acknowledged(),
+        vec!["ee02".to_string(), "ee03".to_string()]
+    );
+    assert_eq!(fixture.last_counts(), (1, 1));
     assert!(
         !fixture.dir.path().join("first.txt").exists(),
         "a delivery that will be tried again left a file"
     );
+}
+
+// Trying again cannot help: this device creates none of these for a peer.
+#[tokio::test]
+async fn a_name_this_device_never_creates_is_refused_for_good() {
+    for name in [".env", "keys/server.key", ".tradr-partial/stash/x.bin"] {
+        let fixture = Fixture::new();
+        let files: [(&str, &[u8]); 2] = [("first.txt", b"fits"), (name, b"does not")];
+        let api = FakeBrokr::new().holding("ee04", 1, sealed(1, &fixture.recipient, &files));
+        let (trust, _) = trust(true);
+
+        let report = fixture.collect(&api, &trust).await.expect("pass");
+
+        assert_eq!((report.delivered, report.refused.len()), (0, 1), "{name}");
+        assert_eq!(api.acknowledged(), vec!["ee04".to_string()], "{name}");
+        fixture.assert_nothing_left_but_empty_staging();
+    }
 }
 
 #[tokio::test]

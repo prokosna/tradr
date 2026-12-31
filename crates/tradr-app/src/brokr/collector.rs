@@ -60,7 +60,8 @@ pub async fn run_pass<V: Vfs>(
     key_store: &dyn KeyStore,
     link_secrets: &[LinkSecret],
     ctx: &CollectContext<'_, V>,
-) -> Result<CollectReport, BrokrError> {
+    report: &mut CollectReport,
+) -> Result<(), BrokrError> {
     let session = ensure_session(
         api,
         secrets,
@@ -70,7 +71,7 @@ pub async fn run_pass<V: Vfs>(
         link_secrets,
     )
     .await?;
-    match collect_once(api, &session, ctx).await {
+    match collect_once(api, &session, ctx, report).await {
         Err(BrokrError::Unauthorized) => {
             clear_session(secrets).map_err(local)?;
             let session = ensure_session(
@@ -82,7 +83,7 @@ pub async fn run_pass<V: Vfs>(
                 link_secrets,
             )
             .await?;
-            collect_once(api, &session, ctx).await
+            collect_once(api, &session, ctx, report).await
         }
         outcome => outcome,
     }
@@ -207,8 +208,9 @@ impl<V: Vfs + 'static> Collector<V> {
     /// Runs passes until `stop()`.
     pub async fn run(self) {
         loop {
-            let outcome = self.pass().await;
-            self.record(outcome);
+            let mut report = CollectReport::default();
+            let outcome = self.pass(&mut report).await;
+            self.record(report, outcome);
             tokio::select! {
                 biased;
                 () = self.shared.stop.notified() => return,
@@ -218,7 +220,7 @@ impl<V: Vfs + 'static> Collector<V> {
         }
     }
 
-    async fn pass(&self) -> Result<CollectReport, BrokrError> {
+    async fn pass(&self, report: &mut CollectReport) -> Result<(), BrokrError> {
         let parts = &self.parts;
         let own_account = (parts.own_account)()
             .ok_or_else(|| BrokrError::Local("sign in before collecting".to_string()))?;
@@ -243,21 +245,18 @@ impl<V: Vfs + 'static> Collector<V> {
             parts.key_store.as_ref(),
             &links.secrets,
             &ctx,
+            report,
         )
         .await
     }
 
-    fn record(&self, outcome: Result<CollectReport, BrokrError>) {
-        let (delivered, refused, last_error) = match outcome {
-            Ok(report) => (report.delivered, report.refused.len(), None),
-            Err(e) => (0, 0, Some(e.to_string())),
-        };
+    fn record(&self, report: CollectReport, outcome: Result<(), BrokrError>) {
         self.shared.status_tx.send_modify(|s| {
             s.pass_count += 1;
             s.last_pass = Some(self.parts.clock.now());
-            s.delivered = delivered;
-            s.refused += refused;
-            s.last_error = last_error;
+            s.delivered = report.delivered;
+            s.refused += report.refused.len();
+            s.last_error = outcome.err().map(|e| e.to_string());
         });
     }
 }
