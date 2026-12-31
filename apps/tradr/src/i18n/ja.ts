@@ -32,6 +32,8 @@ export const KNOWN_ANSWERS: Record<string, string> = {
 	"sign in on this device before replying to an invite":
 		"招待に応じるには、このデバイスでログインしてください。",
 	"a sign-in is already in progress": "ログインの途中です。",
+	"this device changed accounts while linking":
+		"リンクの途中でアカウントが切り替わりました。もう一度やり直してください。",
 };
 
 function known(raw: string): string | undefined {
