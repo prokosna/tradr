@@ -81,11 +81,6 @@ if (activeScenario === "signed-in" || activeScenario === "brokr") {
 if (activeScenario === "share") {
 	await shareIntentSubscribed;
 	await emit("share-intent", {
-		action: "android.intent.action.SEND_MULTIPLE",
-		mimeType: null,
-		extraText: null,
-		targetDevice: null,
-		transferId: null,
 		files: [
 			{
 				name: "quarterly-report.pdf",

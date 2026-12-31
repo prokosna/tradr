@@ -1,10 +1,13 @@
 import crypto from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { blake3 } from "@noble/hashes/blake3.js";
 import { describe, expect, it } from "vitest";
+import { MAX_CHALLENGES } from "../src/db.js";
 import {
 	buildServer,
 	loadConfigFromEnv,
@@ -93,6 +96,52 @@ function buildEnvelope(
 	const totalLen = overrideTotalLen ?? BigInt(106 + payloadBytes.length);
 	header.writeBigUInt64BE(totalLen, 98);
 	return Buffer.concat([header, payloadBytes]);
+}
+
+// A server with a sender and a recipient of one account registered on it.
+async function pairedServer(
+	config: Partial<Parameters<typeof buildServer>[0]>,
+) {
+	const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "brokr-pair-"));
+	const server = buildServer({ joinToken: "test-token", dataDir, ...config });
+	const sender = generateTestDevice();
+	const recipient = generateTestDevice();
+	const accountTag = "aa".repeat(32);
+	const session = await registerTestDevice(server, sender, { accountTag });
+	const recipientSession = await registerTestDevice(server, recipient, {
+		accountTag,
+	});
+	return { server, dataDir, sender, recipient, session, recipientSession };
+}
+
+function startUpload(
+	address: string,
+	session: string,
+	length: number,
+): http.ClientRequest {
+	return http.request(`${address}/v1/deliveries`, {
+		method: "PUT",
+		headers: {
+			authorization: `Bearer ${session}`,
+			"content-type": "application/octet-stream",
+			"content-length": length,
+		},
+	});
+}
+
+async function statusOf(request: http.ClientRequest): Promise<number> {
+	const [response] = (await once(request, "response")) as [
+		http.IncomingMessage,
+	];
+	response.resume();
+	return response.statusCode ?? 0;
+}
+
+// Yields to the server's own I/O until `done`; the test's timeout is the only clock.
+async function until(done: () => boolean): Promise<void> {
+	while (!done()) {
+		await new Promise<void>((resolve) => setImmediate(resolve));
+	}
 }
 
 describe("Brokr HTTP Server", () => {
@@ -185,8 +234,8 @@ describe("Brokr HTTP Server", () => {
 				device_id: device.deviceIdHex,
 				identity_pub: device.publicKeyHex,
 				join_token: "correct-join-token",
-				account_tag: "a1b2c3d4e5f67890a1b2c3d4e5f67890",
-				link_tags: ["1122334455667788", "aabbccddeeff0011"],
+				account_tag: "a1b2c3d4e5f67890".repeat(4),
+				link_tags: ["11".repeat(32), "aa".repeat(32)],
 				nonce,
 				signature,
 			},
@@ -1274,6 +1323,225 @@ describe("Brokr HTTP Server", () => {
 			await server.close();
 			db.close();
 			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	});
+
+	// Two uploads whose headers arrive before either is stored must not both
+	// pass a limit only one of them fits in.
+	it("counts uploads in progress against the storage and per-sender limits", async () => {
+		for (const limits of [
+			{ storageMaxBytes: 300, refused: 413 },
+			{ maxPendingPerSender: 1, refused: 429 },
+		]) {
+			const { refused, ...config } = limits;
+			const { server, dataDir, sender, recipient, session } =
+				await pairedServer(config);
+			try {
+				const address = await server.listen({ host: "127.0.0.1", port: 0 });
+				const envelope = buildEnvelope(
+					sender.deviceIdHex,
+					recipient.deviceIdHex,
+					Buffer.alloc(94),
+				);
+				const first = startUpload(address, session, envelope.length);
+				first.write(envelope.subarray(0, 120));
+				await until(
+					() => fs.readdirSync(path.join(dataDir, "deliveries")).length === 1,
+				);
+
+				const second = startUpload(address, session, envelope.length);
+				second.end(envelope);
+				expect(await statusOf(second)).toBe(refused);
+
+				first.end(envelope.subarray(120));
+				expect(await statusOf(first)).toBe(200);
+			} finally {
+				await server.close();
+				fs.rmSync(dataDir, { recursive: true, force: true });
+			}
+		}
+	});
+
+	it("gives back what an abandoned upload had reserved and leaves no file", async () => {
+		const { server, dataDir, sender, recipient, session } = await pairedServer({
+			maxPendingPerSender: 1,
+		});
+		try {
+			const address = await server.listen({ host: "127.0.0.1", port: 0 });
+			const deliveriesDir = path.join(dataDir, "deliveries");
+			const envelope = buildEnvelope(
+				sender.deviceIdHex,
+				recipient.deviceIdHex,
+				Buffer.alloc(94),
+			);
+			const abandoned = startUpload(address, session, envelope.length);
+			abandoned.on("error", () => abandoned.destroy());
+			abandoned.write(envelope.subarray(0, 120));
+			await until(() => fs.readdirSync(deliveriesDir).length === 1);
+			abandoned.destroy();
+			await until(() => fs.readdirSync(deliveriesDir).length === 0);
+
+			const next = startUpload(address, session, envelope.length);
+			next.end(envelope);
+			expect(await statusOf(next)).toBe(200);
+		} finally {
+			await server.close();
+			fs.rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	it("creates no file for an upload whose header has not arrived or is refused", async () => {
+		const { server, dataDir, sender, session } = await pairedServer({});
+		try {
+			const address = await server.listen({ host: "127.0.0.1", port: 0 });
+			const deliveriesDir = path.join(dataDir, "deliveries");
+			const refused = startUpload(address, session, 1_000_000);
+			refused.write(
+				buildEnvelope(
+					sender.deviceIdHex,
+					"ff".repeat(16),
+					Buffer.alloc(0),
+					1,
+					1_000_000n,
+				),
+			);
+			// Answered while the body is still being sent, not by a reset.
+			expect(await statusOf(refused)).toBe(403);
+			expect(fs.readdirSync(deliveriesDir)).toEqual([]);
+		} finally {
+			await server.close();
+			fs.rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	it("removes bodies no delivery names at start, and nothing else", async () => {
+		const { server, dataDir, sender, recipient, session } = await pairedServer(
+			{},
+		);
+		const deliveriesDir = path.join(dataDir, "deliveries");
+		try {
+			const kept = await server.inject({
+				method: "PUT",
+				url: "/v1/deliveries",
+				headers: {
+					authorization: `Bearer ${session}`,
+					"content-type": "application/octet-stream",
+				},
+				payload: buildEnvelope(
+					sender.deviceIdHex,
+					recipient.deviceIdHex,
+					Buffer.alloc(10),
+				),
+			});
+			const { id } = kept.json() as { id: string };
+			await server.close();
+			fs.writeFileSync(path.join(deliveriesDir, "0".repeat(32)), "left over");
+			fs.writeFileSync(path.join(deliveriesDir, "README"), "not ours");
+
+			const restarted = buildServer({ joinToken: "test-token", dataDir });
+			expect(fs.readdirSync(deliveriesDir).sort()).toEqual(
+				[id, "README"].sort(),
+			);
+			await restarted.close();
+		} finally {
+			fs.rmSync(dataDir, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps no more challenges than its limit, and none past their time", async () => {
+		const db = new DatabaseSync(":memory:");
+		let now = 1_700_000_000_000;
+		const server = buildServer({ db, joinToken: "t", clock: () => now });
+		const count = () =>
+			(
+				db.prepare("SELECT COUNT(*) AS n FROM challenges").get() as {
+					n: number;
+				}
+			).n;
+		db.exec("BEGIN");
+		for (let i = 0; i < MAX_CHALLENGES + 5; i++) {
+			db.prepare("INSERT INTO challenges VALUES (?, ?)").run(`old-${i}`, now);
+		}
+		db.exec("COMMIT");
+
+		await server.inject({ method: "POST", url: "/v1/challenge" });
+		expect(count()).toBe(MAX_CHALLENGES);
+
+		now += 60_001;
+		await server.inject({ method: "POST", url: "/v1/challenge" });
+		expect(count()).toBe(1);
+		await server.close();
+		db.close();
+	});
+
+	it("ends a device's earlier session when it registers again, and sweeps expired ones", async () => {
+		const db = new DatabaseSync(":memory:");
+		const server = buildServer({ db, joinToken: "test-token" });
+		const device = generateTestDevice();
+		const first = await registerTestDevice(server, device);
+		const second = await registerTestDevice(server, device);
+
+		expect(resolveSession(db, first)).toBeNull();
+		expect(resolveSession(db, second)).toBe(device.deviceIdHex);
+
+		sweepDeliveries(db, os.tmpdir(), Date.now() + 31 * 24 * 60 * 60 * 1000);
+		expect(
+			db.prepare("SELECT COUNT(*) AS n FROM sessions").get(),
+		).toMatchObject({ n: 0 });
+		await server.close();
+		db.close();
+	});
+
+	it("refuses tags that are not 32 bytes and more link tags than a device can have", async () => {
+		const server = buildServer({ joinToken: "test-token" });
+		for (const params of [
+			{ accountTag: "aa".repeat(16) },
+			{ linkTags: ["bb".repeat(16)] },
+			{ linkTags: Array.from({ length: 1001 }, () => "cc".repeat(32)) },
+		]) {
+			expect(
+				await registerTestDevice(server, generateTestDevice(), params),
+			).toBeUndefined();
+		}
+		await server.close();
+	});
+
+	it("does not call an expired delivery delivered when its recipient acks it late", async () => {
+		let now = 1_700_000_000_000;
+		const { server, dataDir, sender, recipient, session, recipientSession } =
+			await pairedServer({ clock: () => now, deliveryTtlDays: 1 });
+		try {
+			const upload = await server.inject({
+				method: "PUT",
+				url: "/v1/deliveries",
+				headers: {
+					authorization: `Bearer ${session}`,
+					"content-type": "application/octet-stream",
+				},
+				payload: buildEnvelope(
+					sender.deviceIdHex,
+					recipient.deviceIdHex,
+					Buffer.alloc(10),
+				),
+			});
+			const { id } = upload.json() as { id: string };
+			now += 2 * 24 * 60 * 60 * 1000;
+
+			const ack = await server.inject({
+				method: "DELETE",
+				url: `/v1/deliveries/${id}`,
+				headers: { authorization: `Bearer ${recipientSession}` },
+			});
+			expect(ack.statusCode).toBe(404);
+			const outbox = await server.inject({
+				method: "GET",
+				url: "/v1/deliveries/outbox",
+				headers: { authorization: `Bearer ${session}` },
+			});
+			expect(outbox.json()).toMatchObject([{ id, state: "expired" }]);
+		} finally {
+			await server.close();
+			fs.rmSync(dataDir, { recursive: true, force: true });
 		}
 	});
 });

@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, Url, redirect};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::api::{
@@ -11,6 +12,10 @@ use super::api::{
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
+// Bounds a whole exchange; bodies of deliveries take as long as they take.
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(60);
+const ANSWER_MAX_BYTES: usize = 64 * 1024;
+const LIST_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /// A Brokr reached over HTTP or HTTPS. It follows no redirect and fetches no
 /// JWKS: the only host it ever talks to is the one it was given.
@@ -77,8 +82,21 @@ fn network(e: reqwest::Error) -> BrokrError {
     BrokrError::Network(e.without_url().to_string())
 }
 
-fn malformed(e: reqwest::Error) -> BrokrError {
-    BrokrError::Malformed(e.without_url().to_string())
+// The Brokr chooses how much it answers, so the read stops at a size of ours.
+async fn read_json<T: DeserializeOwned>(
+    mut response: Response,
+    max_bytes: usize,
+) -> Result<T, BrokrError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(network)? {
+        if body.len() + chunk.len() > max_bytes {
+            return Err(BrokrError::Malformed(format!(
+                "the answer is longer than {max_bytes} bytes"
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|e| BrokrError::Malformed(e.to_string()))
 }
 
 fn check(response: Response) -> Result<Response, BrokrError> {
@@ -100,7 +118,7 @@ fn check(response: Response) -> Result<Response, BrokrError> {
 
 impl HttpBrokrApi {
     /// Builds an adapter for the Brokr at `base_url`, which must be an `http`
-    /// or `https` URL with no path.
+    /// or `https` URL with nothing after the host and port.
     pub fn new(base_url: &str) -> Result<Self, BrokrError> {
         let base = Url::parse(base_url)
             .map_err(|e| BrokrError::Rejected(format!("the Brokr address is not a URL: {e}")))?;
@@ -112,6 +130,15 @@ impl HttpBrokrApi {
         if base.path() != "/" || base.cannot_be_a_base() {
             return Err(BrokrError::Rejected(
                 "the Brokr address must have no path".to_string(),
+            ));
+        }
+        if !base.username().is_empty()
+            || base.password().is_some()
+            || base.query().is_some()
+            || base.fragment().is_some()
+        {
+            return Err(BrokrError::Rejected(
+                "the Brokr address must have no user name, password, query or fragment".to_string(),
             ));
         }
         let client = Client::builder()
@@ -131,6 +158,10 @@ impl HttpBrokrApi {
         Ok(self.client.request(method, url))
     }
 
+    async fn exchange(&self, request: RequestBuilder) -> Result<Response, BrokrError> {
+        self.send(request.timeout(EXCHANGE_TIMEOUT)).await
+    }
+
     async fn send(&self, request: RequestBuilder) -> Result<Response, BrokrError> {
         check(request.send().await.map_err(network)?)
     }
@@ -140,9 +171,9 @@ impl BrokrApi for HttpBrokrApi {
     fn info(&self) -> BrokrFuture<'_, BrokrInfo> {
         Box::pin(async move {
             let response = self
-                .send(self.request(Method::GET, &["v1", "info"])?)
+                .exchange(self.request(Method::GET, &["v1", "info"])?)
                 .await?;
-            let body: InfoBody = response.json().await.map_err(malformed)?;
+            let body: InfoBody = read_json(response, ANSWER_MAX_BYTES).await?;
             Ok(BrokrInfo {
                 version: body.version,
                 account_salt: body.account_salt,
@@ -156,9 +187,9 @@ impl BrokrApi for HttpBrokrApi {
     fn challenge(&self) -> BrokrFuture<'_, Challenge> {
         Box::pin(async move {
             let response = self
-                .send(self.request(Method::POST, &["v1", "challenge"])?)
+                .exchange(self.request(Method::POST, &["v1", "challenge"])?)
                 .await?;
-            let body: ChallengeBody = response.json().await.map_err(malformed)?;
+            let body: ChallengeBody = read_json(response, ANSWER_MAX_BYTES).await?;
             Ok(Challenge { nonce: body.nonce })
         })
     }
@@ -175,9 +206,9 @@ impl BrokrApi for HttpBrokrApi {
                 signature: &request.signature,
             };
             let response = self
-                .send(self.request(Method::POST, &["v1", "register"])?.json(&body))
+                .exchange(self.request(Method::POST, &["v1", "register"])?.json(&body))
                 .await?;
-            let body: SessionBody = response.json().await.map_err(malformed)?;
+            let body: SessionBody = read_json(response, ANSWER_MAX_BYTES).await?;
             Ok(Session::new(body.session))
         })
     }
@@ -187,7 +218,8 @@ impl BrokrApi for HttpBrokrApi {
             let request = self
                 .request(Method::GET, &["v1", "deliveries", "inbox"])?
                 .bearer_auth(session.as_str());
-            let body: Vec<InboxBody> = self.send(request).await?.json().await.map_err(malformed)?;
+            let response = self.exchange(request).await?;
+            let body: Vec<InboxBody> = read_json(response, LIST_MAX_BYTES).await?;
             Ok(body
                 .into_iter()
                 .map(|e| InboxEntry {
@@ -214,7 +246,7 @@ impl BrokrApi for HttpBrokrApi {
                 .header("content-length", total_len)
                 .body(reqwest::Body::wrap_stream(body));
             let response = self.send(request).await?;
-            let body: UploadBody = response.json().await.map_err(malformed)?;
+            let body: UploadBody = read_json(response, ANSWER_MAX_BYTES).await?;
             Ok(body.id)
         })
     }
@@ -243,7 +275,7 @@ impl BrokrApi for HttpBrokrApi {
             let request = self
                 .request(Method::DELETE, &["v1", "deliveries", id])?
                 .bearer_auth(session.as_str());
-            self.send(request).await?;
+            self.exchange(request).await?;
             Ok(())
         })
     }
@@ -253,8 +285,8 @@ impl BrokrApi for HttpBrokrApi {
             let request = self
                 .request(Method::GET, &["v1", "deliveries", "outbox"])?
                 .bearer_auth(session.as_str());
-            let body: Vec<OutboxEntryBody> =
-                self.send(request).await?.json().await.map_err(malformed)?;
+            let response = self.exchange(request).await?;
+            let body: Vec<OutboxEntryBody> = read_json(response, LIST_MAX_BYTES).await?;
             Ok(body
                 .into_iter()
                 .map(|e| OutboxEntry {

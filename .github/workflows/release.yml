@@ -8,6 +8,9 @@ on:
 permissions:
   contents: read
 
+# Actions are pinned to commits: these jobs hold the signing key and the OAuth
+# configuration, and a tag can be moved to other code.
+
 env:
   PNPM_VERSION: "10.20.0"
   NODE_VERSION: "24"
@@ -59,21 +62,18 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      TRADR_OAUTH_CLIENT_IDS: ${{ secrets.TRADR_OAUTH_CLIENT_IDS }}
-      TRADR_OAUTH_CLIENT_SECRET: ${{ secrets.TRADR_OAUTH_CLIENT_SECRET }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - run: rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: desktop
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -91,7 +91,7 @@ jobs:
             patchelf
 
       - name: Install tauri-cli
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2
         with:
           tool: tauri-cli@${{ env.TAURI_CLI_VERSION }}
 
@@ -100,6 +100,9 @@ jobs:
 
       - name: cargo tauri build
         working-directory: apps/tradr/src-tauri
+        env:
+          TRADR_OAUTH_CLIENT_IDS: ${{ secrets.TRADR_OAUTH_CLIENT_IDS }}
+          TRADR_OAUTH_CLIENT_SECRET: ${{ secrets.TRADR_OAUTH_CLIENT_SECRET }}
         run: cargo tauri build --bundles deb --config tauri.release.conf.json
 
       - name: Package Linux release artifact
@@ -112,7 +115,7 @@ jobs:
           fi
           cp "${debs[0]}" "dist/tradr_${{ needs.prepare.outputs.version }}_amd64.deb"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux
           path: dist/
@@ -124,28 +127,25 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      TRADR_OAUTH_CLIENT_IDS: ${{ secrets.TRADR_OAUTH_CLIENT_IDS }}
-      TRADR_OAUTH_CLIENT_SECRET: ${{ secrets.TRADR_OAUTH_CLIENT_SECRET }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - run: rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
 
       - name: Install tauri-cli
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2
         with:
           tool: tauri-cli@${{ env.TAURI_CLI_VERSION }}
 
@@ -154,6 +154,9 @@ jobs:
 
       - name: cargo tauri build
         working-directory: apps/tradr/src-tauri
+        env:
+          TRADR_OAUTH_CLIENT_IDS: ${{ secrets.TRADR_OAUTH_CLIENT_IDS }}
+          TRADR_OAUTH_CLIENT_SECRET: ${{ secrets.TRADR_OAUTH_CLIENT_SECRET }}
         run: cargo tauri build --bundles nsis --config tauri.release.conf.json
 
       - name: Package Windows release artifact
@@ -170,7 +173,7 @@ jobs:
           fi
           cp "${exes[0]}" "dist/tradr_${{ needs.prepare.outputs.version }}_x64-setup.exe"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows
           path: dist/
@@ -184,28 +187,25 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      TRADR_OAUTH_CLIENT_IDS: ${{ secrets.TRADR_OAUTH_CLIENT_IDS }}
-      TRADR_OAUTH_CLIENT_SECRET: ${{ secrets.TRADR_OAUTH_CLIENT_SECRET }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - run: rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: macos
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
 
       - name: Install tauri-cli
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2
         with:
           tool: tauri-cli@${{ env.TAURI_CLI_VERSION }}
 
@@ -215,6 +215,9 @@ jobs:
 
       - name: cargo tauri build
         working-directory: apps/tradr/src-tauri
+        env:
+          TRADR_OAUTH_CLIENT_IDS: ${{ secrets.TRADR_OAUTH_CLIENT_IDS }}
+          TRADR_OAUTH_CLIENT_SECRET: ${{ secrets.TRADR_OAUTH_CLIENT_SECRET }}
         run: cargo tauri build --bundles app --config tauri.release.conf.json
 
       - name: Package macOS release artifact
@@ -236,7 +239,7 @@ jobs:
           fi
           ditto -c -k --keepParent "$app" "dist/tradr_${{ needs.prepare.outputs.version }}_aarch64.app.zip"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos
           path: dist/
@@ -248,23 +251,20 @@ jobs:
     defaults:
       run:
         shell: bash
-    # Android never receives the OAuth secret at all.
-    env:
-      TRADR_OAUTH_CLIENT_IDS: ${{ secrets.TRADR_OAUTH_CLIENT_IDS }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - run: rustup show
       - run: rustup target add aarch64-linux-android
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: android-release-all-abi
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -274,7 +274,7 @@ jobs:
       # files ("Unsupported class file major version 69", WI-M0-004), and
       # the Android Gradle Plugin does not support 25 either. The JDK is
       # pinned rather than trusting the runner's default.
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "21"
@@ -283,7 +283,7 @@ jobs:
       # repository, and the action installs it by default, so the default
       # fails at `sdkmanager tools`. The two components this job needs
       # arrive from its own `sdkmanager --install` step below.
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with:
           packages: platform-tools
       # Makes ANDROID_HOME available to the `${{ env.* }}` expressions
@@ -292,7 +292,7 @@ jobs:
       - run: echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
       - name: Cache Android SDK/NDK components
         id: android-sdk-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ${{ env.ANDROID_HOME }}/ndk/${{ env.ANDROID_NDK_VERSION }}
@@ -305,7 +305,7 @@ jobs:
         run: sdkmanager --install "platforms;android-36" "platforms;android-35" "build-tools;${{ env.ANDROID_BUILD_TOOLS_VERSION }}" "ndk;${{ env.ANDROID_NDK_VERSION }}"
 
       - name: Install tauri-cli
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2
         with:
           tool: tauri-cli@${{ env.TAURI_CLI_VERSION }}
 
@@ -325,6 +325,7 @@ jobs:
             echo "::error::Secret ANDROID_KEYSTORE_PASSWORD is empty or unset"
             exit 1
           fi
+          umask 077
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/tradr-release.jks"
           printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=tradr\nkeyPassword=%s\n' \
             "$RUNNER_TEMP/tradr-release.jks" \
@@ -333,9 +334,16 @@ jobs:
 
       - name: cargo tauri android build
         working-directory: apps/tradr/src-tauri
+        # Android never receives the OAuth secret at all.
+        env:
+          TRADR_OAUTH_CLIENT_IDS: ${{ secrets.TRADR_OAUTH_CLIENT_IDS }}
         run: |
           export NDK_HOME="$ANDROID_HOME/ndk/${{ env.ANDROID_NDK_VERSION }}"
           cargo tauri android build --apk -t aarch64 --config tauri.release.conf.json
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/tradr-release.jks" apps/tradr/src-tauri/gen/android/keystore.properties
 
       - name: Verify and package Android release artifact
         run: |
@@ -348,7 +356,7 @@ jobs:
           "$ANDROID_HOME/build-tools/${{ env.ANDROID_BUILD_TOOLS_VERSION }}/apksigner" verify --print-certs "${apks[0]}"
           cp "${apks[0]}" "dist/tradr_${{ needs.prepare.outputs.version }}_aarch64.apk"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android
           path: dist/
@@ -363,7 +371,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true

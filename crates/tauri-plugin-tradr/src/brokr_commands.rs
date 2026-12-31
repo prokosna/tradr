@@ -32,6 +32,8 @@ pub struct BrokrStatusDto {
     pub last_pass: Option<i64>,
     /// Number of deliveries successfully placed on the last pass.
     pub delivered: usize,
+    /// Number of deliveries dropped since start because they could not be verified.
+    pub refused: usize,
     /// Short error description if the last pass failed.
     pub last_error: Option<String>,
 }
@@ -185,6 +187,7 @@ impl BrokrState {
             url: Some(url),
             last_pass: status.last_pass.map(|t| t.as_secs()),
             delivered: status.delivered,
+            refused: status.refused,
             last_error: status.last_error,
         })
     }
@@ -196,19 +199,18 @@ impl BrokrState {
             Err(p) => p.into_inner(),
         };
         if let Some(ref url) = inner.url {
-            let (last_pass, delivered, last_error) = match &inner.collector {
-                Some(collector) => {
-                    let s = collector.status();
-                    (s.last_pass.map(|t| t.as_secs()), s.delivered, s.last_error)
-                }
-                None => (None, 0, None),
-            };
+            let s = inner
+                .collector
+                .as_ref()
+                .map(Collector::status)
+                .unwrap_or_default();
             BrokrStatusDto {
                 configured: true,
                 url: Some(url.clone()),
-                last_pass,
-                delivered,
-                last_error,
+                last_pass: s.last_pass.map(|t| t.as_secs()),
+                delivered: s.delivered,
+                refused: s.refused,
+                last_error: s.last_error,
             }
         } else {
             BrokrStatusDto {
@@ -216,6 +218,7 @@ impl BrokrState {
                 url: None,
                 last_pass: None,
                 delivered: 0,
+                refused: 0,
                 last_error: None,
             }
         }

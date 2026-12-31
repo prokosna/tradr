@@ -21,6 +21,7 @@ use crate::sanitization::{
     check_deny_list, check_deny_list_rename, check_deny_list_write, is_denied_for_write,
     partial_root_rel_path,
 };
+use crate::send_source::PrivateDir;
 
 #[derive(Debug, Clone)]
 struct RootEntry {
@@ -636,6 +637,7 @@ pub struct PosixVfs {
     roots: RwLock<HashMap<u64, RootEntry>>,
     open_files: RwLock<HashMap<u64, OpenFileEntry>>,
     scratch_dir: Option<PathBuf>,
+    private_dir: Option<PrivateDir>,
     placement_lock: Arc<Mutex<()>>,
 }
 
@@ -646,6 +648,7 @@ impl PosixVfs {
             roots: RwLock::new(HashMap::new()),
             open_files: RwLock::new(HashMap::new()),
             scratch_dir: None,
+            private_dir: None,
             placement_lock: Arc::new(Mutex::new(())),
         }
     }
@@ -654,6 +657,19 @@ impl PosixVfs {
     pub fn with_scratch_dir(mut self, dir: PathBuf) -> Self {
         self.scratch_dir = Some(dir);
         self
+    }
+
+    /// Names a directory nothing may be sent from, apart from `except`: the
+    /// places inside it where files wait to be sent.
+    pub fn with_private_dir(mut self, dir: PathBuf, except: Vec<PathBuf>) -> Self {
+        self.private_dir = Some(PrivateDir { dir, except });
+        self
+    }
+
+    /// Refuses a file no send may read: one the deny list names anywhere
+    /// along its path, or one in this app's private directory (docs/06).
+    pub fn check_send_source(&self, file: &std::path::Path) -> Result<(), VfsError> {
+        crate::send_source::check(file, self.private_dir.as_ref())
     }
 
     /// Allocates an anonymous scratch file for spooling temporary data.

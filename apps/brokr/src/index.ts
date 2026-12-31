@@ -45,6 +45,6 @@ export {
 	loadConfigFromEnv,
 	reportStartupError,
 	resolveSession,
-	sweepDeliveries,
 	type StartupErrorWriter,
+	sweepDeliveries,
 };

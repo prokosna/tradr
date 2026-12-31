@@ -84,11 +84,6 @@ describe("App component", () => {
 		];
 
 		const intent: ShareIntent = {
-			action: "send",
-			mimeType: null,
-			extraText: null,
-			targetDevice: null,
-			transferId: null,
 			files: stagedFiles,
 		};
 
@@ -116,6 +111,30 @@ describe("App component", () => {
 		expect(screen.getByRole("button", { name: "Select files" })).toBeDefined();
 	});
 
+	it("sends a share nowhere until a device is chosen, even when it names one", async () => {
+		render(<App />);
+		await screen.findByText("Pixel 8");
+
+		await act(async () => {
+			await emit("share-intent", {
+				targetDevice: "dev-pixel-8",
+				files: [
+					{
+						name: "photo.jpg",
+						size: 1024,
+						cachePath: "/tmp/photo.jpg",
+						adoptedId: null,
+					},
+				],
+			});
+		});
+
+		expect(screen.getByRole("heading", { name: "Send to" })).toBeDefined();
+		expect(
+			recordedCalls.filter((c) => c.cmd === "plugin:tradr|send_files"),
+		).toHaveLength(0);
+	});
+
 	it("displays Waiting… on a second device tile when queued behind an active send", async () => {
 		let resolveFirstSend!: (paths: string[]) => void;
 		const firstSendPromise = new Promise<string[]>((resolve) => {
@@ -132,11 +151,6 @@ describe("App component", () => {
 
 		await act(async () => {
 			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
 				files: [
 					{
 						name: "first.txt",
@@ -152,11 +166,6 @@ describe("App component", () => {
 
 		await act(async () => {
 			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
 				files: [
 					{
 						name: "second.txt",
@@ -192,11 +201,6 @@ describe("App component", () => {
 
 		await act(async () => {
 			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
 				files: [
 					{
 						name: "photo.jpg",
@@ -254,11 +258,6 @@ describe("App component", () => {
 
 		await act(async () => {
 			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
 				files: [
 					{
 						name: "important-document.pdf",
@@ -804,11 +803,6 @@ describe("App component", () => {
 
 		await act(async () => {
 			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
 				files: [
 					{
 						name: "first.txt",
@@ -824,11 +818,6 @@ describe("App component", () => {
 
 		await act(async () => {
 			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
 				files: [
 					{
 						name: "second.txt",
@@ -908,11 +897,6 @@ describe("App component", () => {
 
 		await act(async () => {
 			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
 				files: [
 					{
 						name: "first.txt",
@@ -928,11 +912,6 @@ describe("App component", () => {
 
 		await act(async () => {
 			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
 				files: [
 					{
 						name: "second.txt",
@@ -1007,11 +986,6 @@ describe("App component", () => {
 
 		await act(async () => {
 			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
 				files: [
 					{
 						name: "first.txt",
@@ -1027,11 +1001,6 @@ describe("App component", () => {
 
 		await act(async () => {
 			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
 				files: [
 					{
 						name: "second.txt",
@@ -1190,6 +1159,7 @@ describe("App component", () => {
 			url: "http://brokr.local:8080",
 			last_pass: 1727654400,
 			delivered: 0,
+			refused: 0,
 			last_error: null,
 		});
 		customHandlers["plugin:tradr|list_known_devices"] = () => [
@@ -1207,11 +1177,6 @@ describe("App component", () => {
 
 		await act(async () => {
 			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
 				files: [
 					{
 						name: "offline-notes.txt",
@@ -1261,6 +1226,7 @@ describe("App component", () => {
 			url: "http://brokr.local:8080",
 			last_pass: 1727654400,
 			delivered: 0,
+			refused: 0,
 			last_error: null,
 		});
 		customHandlers["plugin:tradr|list_known_devices"] = () => [
@@ -1278,11 +1244,6 @@ describe("App component", () => {
 
 		await act(async () => {
 			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
 				files: [
 					{
 						name: "offline-notes.txt",
@@ -1309,6 +1270,7 @@ describe("App component", () => {
 			url: null,
 			last_pass: null,
 			delivered: 0,
+			refused: 0,
 			last_error: null,
 		});
 		customHandlers["plugin:tradr|list_known_devices"] = () => [
@@ -1326,11 +1288,6 @@ describe("App component", () => {
 
 		await act(async () => {
 			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
 				files: [
 					{
 						name: "doc.txt",
@@ -1411,6 +1368,7 @@ describe("App component", () => {
 			url: null,
 			last_pass: null,
 			delivered: 0,
+			refused: 0,
 			last_error: null,
 		});
 
@@ -1433,6 +1391,7 @@ describe("App component", () => {
 			url: "http://brokr.local:8080",
 			last_pass: 1727654400,
 			delivered: 1,
+			refused: 0,
 			last_error: null,
 		});
 

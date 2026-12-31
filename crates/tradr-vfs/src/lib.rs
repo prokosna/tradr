@@ -5,6 +5,7 @@
 pub mod posix;
 pub mod saf;
 pub mod sanitization;
+mod send_source;
 #[cfg(windows)]
 pub mod windows;
 

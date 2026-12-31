@@ -15,7 +15,7 @@ Deployment: **private**, meaning one person's four devices (Android, Windows, Li
 | M6 | Account linking: invite blob, QR display, Fingerprint | done 2026-09-05 |
 | M7 | BLE | built 2026-09-14, never used, **removed 2026-11-27** ([ADR-0028](adr/0028-ble-removed.md)) |
 | M8 | Usable UI ([12](12-user-interface.md)) + CLI | in use; feature-complete for a self-beta |
-| M9 | Brokr, cut down to Deferred Delivery ([13](13-deferred-delivery.md)) | built; device run owed |
+| M9 | Brokr, cut down to Deferred Delivery ([13](13-deferred-delivery.md)) | built; checked by daily use |
 | M10 | Finishing: internal security review, i18n (ja/en), exhaustive resume tests | todo |
 
 Not built and not scheduled: Phase 3 path race, Phase 5 mid-transfer switching, `wifi-direct`, holepunch/relay, Brokr presence, Sharing Shortcuts, `Watch`, drag-out, a QR scanner (`WI-M6-009`), hardware-backed keys, 24 h silent renewal, ephemeral nearby mode.
@@ -26,7 +26,7 @@ A pushed tag `vX.Y.Z` makes `.github/workflows/release.yml` build a **draft** Gi
 
 | Platform | Artifact | Signing |
 |---|---|---|
-| Android | release APK, aarch64, `com.tradr.app` | project keystore (repo secrets). Its SHA-1 must be registered for the Android OAuth client |
+| Android | release APK, aarch64, `com.tradr.app` | project keystore (repo secrets). Its SHA-1 is registered for the Android OAuth client; a new keystore would need that again |
 | Windows | NSIS installer | none (SmartScreen click) |
 | macOS | zipped `.app`, Apple Silicon | ad-hoc (`signingIdentity "-"`, verified with `codesign`); use "Open Anyway" once. No DMG |
 | Linux | `.deb` | none |

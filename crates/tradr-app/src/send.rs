@@ -164,6 +164,9 @@ pub async fn resolve_send_items(
             let r = RelPath::new(&file_name)
                 .map_err(|e| format!("invalid filename '{file_name}': {e}"))?;
 
+            vfs.check_send_source(std::path::Path::new(name))
+                .map_err(|e| format!("'{file_name}' cannot be sent: {e}"))?;
+
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             name.hash(&mut hasher);

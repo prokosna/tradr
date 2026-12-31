@@ -520,12 +520,7 @@ export function App() {
 							setSendError(null);
 						}
 						if (staged.length > 0) {
-							const targetPeer = intent.targetDevice || null;
-							if (targetPeer) {
-								enqueueSend(targetPeer, staged);
-							} else {
-								setWaitingFiles(staged);
-							}
+							setWaitingFiles(staged);
 						}
 					}
 				}),

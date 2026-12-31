@@ -15,11 +15,6 @@ export interface SharedFilePayload {
 }
 
 export interface ShareIntent {
-	action: string;
-	mimeType: string | null;
-	extraText: string | null;
-	targetDevice: string | null;
-	transferId: string | null;
 	files: SharedFilePayload[];
 }
 
@@ -186,6 +181,7 @@ export interface BrokrStatusDto {
 	url: string | null;
 	last_pass: number | null;
 	delivered: number;
+	refused: number;
 	last_error: string | null;
 }
 

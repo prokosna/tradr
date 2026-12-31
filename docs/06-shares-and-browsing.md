@@ -41,6 +41,10 @@ Resolution:
 - `.git`, `node_modules` and similar are **not** denied (they may be collapsed in the UI).
 - Below the partial root, listing uses the same write-deny rule the other operations use. The partial root itself stays hidden from peers.
 
+### Sending
+
+The files a send names are chosen on this device, but by the webview, so the core checks them again: a path that matches the deny list, as given or once links are followed, is refused, and so is anything in Tradr's own data directory.
+
 ### Writes
 
 - Placement uses `rename_no_replace` under a process-wide lock (see [04](04-protocol.md#session)).

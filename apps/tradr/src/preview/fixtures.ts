@@ -265,6 +265,7 @@ export const fixtureConfiguredBrokrStatus: BrokrStatusDto = {
 	url: "http://brokr.local:8080",
 	last_pass: 1727654400,
 	delivered: 1,
+	refused: 0,
 	last_error: null,
 };
 
@@ -273,6 +274,7 @@ export const fixtureUnconfiguredBrokrStatus: BrokrStatusDto = {
 	url: null,
 	last_pass: null,
 	delivered: 0,
+	refused: 0,
 	last_error: null,
 };
 
@@ -508,6 +510,7 @@ export const fixtureCommands: Record<
 			url: args?.url ?? "http://brokr.local:8080",
 			last_pass: null,
 			delivered: 0,
+			refused: 0,
 			last_error: null,
 		};
 	},
@@ -516,6 +519,7 @@ export const fixtureCommands: Record<
 		url: "http://brokr.local:8080",
 		last_pass: null,
 		delivered: 0,
+		refused: 0,
 		last_error: null,
 	}),
 	"plugin:tradr|brokr_link": () =>

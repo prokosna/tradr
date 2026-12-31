@@ -14,8 +14,8 @@ use futures_util::stream;
 use tradr_app::brokr::{
     BrokrApi, BrokrError, BrokrFuture, BrokrInfo, ByteStream, Challenge, CollectContext, Collector,
     CollectorParts, CollectorStatus, DeliveryId, InboxEntry, JoinToken, LinkView, OutboxEntry,
-    PlacedDeliveries, RegisterRequest, Session, ensure_session, load_session, run_pass,
-    save_join_token, save_session,
+    PlacedDeliveries, RegisterRequest, Session, ensure_session, load_session, registration_scope,
+    run_pass, save_join_token, save_session,
 };
 use tradr_app::peer_trust::PeerTrust;
 use tradr_core::{
@@ -323,7 +323,7 @@ async fn ensure_session_registers_when_no_session_stored_and_reuses_stored() {
     assert_eq!(api.registrations_count(), 1);
     assert_eq!(session1.as_str(), "session-token-1");
 
-    let stored = load_session(&secrets)
+    let stored = load_session(&secrets, &registration_scope(&own_account(), &[]))
         .expect("load session")
         .expect("session present");
     assert_eq!(stored.as_str(), "session-token-1");
@@ -336,10 +336,39 @@ async fn ensure_session_registers_when_no_session_stored_and_reuses_stored() {
 }
 
 #[tokio::test]
+async fn a_changed_link_registers_anew_and_an_unchanged_set_does_not() {
+    let secrets = MemorySecrets::default();
+    save_join_token(&secrets, &JoinToken::new("join-secret".to_string())).expect("save join token");
+    let api = FakeBrokr::new();
+    let key_store = device_store(2);
+    let identity = identity(2);
+    let account = own_account();
+    let link = |seed: u8| LinkSecret::from_bytes(&[seed; 32]).expect("link secret");
+
+    for (links, registrations) in [
+        (vec![], 1),
+        (vec![link(1)], 2),
+        (vec![link(1), link(2)], 3),
+        (vec![link(2), link(1)], 3),
+        (vec![link(2)], 4),
+    ] {
+        ensure_session(&api, &secrets, &key_store, &identity, &account, &links)
+            .await
+            .expect("session");
+        assert_eq!(api.registrations_count(), registrations);
+    }
+}
+
+#[tokio::test]
 async fn run_pass_reregisters_once_after_unauthorized_and_succeeds() {
     let secrets = MemorySecrets::default();
     save_join_token(&secrets, &JoinToken::new("join-secret".to_string())).expect("save join token");
-    save_session(&secrets, &Session::new("stale-session".to_string())).expect("save stale session");
+    save_session(
+        &secrets,
+        &registration_scope(&own_account(), &[]),
+        &Session::new("stale-session".to_string()),
+    )
+    .expect("save stale session");
 
     let api = FakeBrokr::new();
     api.reject_session("stale-session");
@@ -387,7 +416,7 @@ async fn run_pass_reregisters_once_after_unauthorized_and_succeeds() {
         .expect("run_pass");
     assert_eq!(report.delivered, 1);
     assert_eq!(api.registrations_count(), 1);
-    let current_session = load_session(&secrets)
+    let current_session = load_session(&secrets, &registration_scope(&own_account(), &[]))
         .expect("load session")
         .expect("session stored");
     assert_eq!(current_session.as_str(), "session-token-1");
@@ -398,7 +427,12 @@ async fn run_pass_reregisters_once_after_unauthorized_and_succeeds() {
 async fn second_unauthorized_after_reregistering_is_error_not_loop() {
     let secrets = MemorySecrets::default();
     save_join_token(&secrets, &JoinToken::new("join-secret".to_string())).expect("save join token");
-    save_session(&secrets, &Session::new("stale-session".to_string())).expect("save stale session");
+    save_session(
+        &secrets,
+        &registration_scope(&own_account(), &[]),
+        &Session::new("stale-session".to_string()),
+    )
+    .expect("save stale session");
 
     let api = FakeBrokr::new();
     api.reject_all();
@@ -532,6 +566,17 @@ async fn collector_runs_at_start_and_after_wake_with_paused_time() {
     .await;
     assert_eq!(status.delivered, 1);
     assert_eq!(status.last_error, None);
+    assert_eq!(status.refused, 0);
+
+    api.holding("aa03", NOW, b"not an envelope at all".to_vec());
+    let prev_count = status.pass_count;
+    collector.wake();
+
+    let status = wait_for(&mut rx, "pass over a refused delivery", |s| {
+        s.pass_count > prev_count
+    })
+    .await;
+    assert_eq!(status.refused, 1);
 
     api.fail_network(true);
     let prev_count = status.pass_count;
@@ -542,6 +587,7 @@ async fn collector_runs_at_start_and_after_wake_with_paused_time() {
     })
     .await;
     assert_eq!(status.delivered, 0);
+    assert_eq!(status.refused, 1);
     assert!(status.last_error.is_some());
     assert!(status.last_error.unwrap().contains("brokr unreachable"));
 

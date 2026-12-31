@@ -26,13 +26,8 @@
 		"tradr:allow-add-static-peer",
 		"tradr:allow-remove-static-peer",
 		"tradr:allow-list-static-peers",
-		"tradr:allow-publish-sharing-shortcuts",
-		"tradr:allow-pick-share-root",
 		"tradr:allow-pick-files-to-send",
-		"tradr:allow-request-permissions",
-		"tradr:allow-check-permissions",
 		"tradr:allow-receive-service-status",
-		"tradr:allow-show-incoming-transfer-notification",
 		"tradr:allow-open-link-invite",
 		"tradr:allow-reply-to-link-invite",
 		"tradr:allow-approve-link",
@@ -57,7 +52,6 @@
 		"tradr:allow-brokr-link",
 		"tradr:allow-list-known-devices",
 		"tradr:allow-send-deferred",
-		"tradr:allow-list-deliveries",
-		"dialog:allow-open"
+		"tradr:allow-list-deliveries"
 	]
 }

@@ -367,18 +367,6 @@
           "markdownDescription": "Denies the cancel_account_switch command without any pre-configured scope."
         },
         {
-          "description": "Enables the check_permissions command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-check-permissions",
-          "markdownDescription": "Enables the check_permissions command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the check_permissions command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-check-permissions",
-          "markdownDescription": "Denies the check_permissions command without any pre-configured scope."
-        },
-        {
           "description": "Enables the clear_brokr command without any pre-configured scope.",
           "type": "string",
           "const": "allow-clear-brokr",
@@ -643,18 +631,6 @@
           "markdownDescription": "Denies the pick_files_to_send command without any pre-configured scope."
         },
         {
-          "description": "Enables the pick_share_root command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-pick-share-root",
-          "markdownDescription": "Enables the pick_share_root command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the pick_share_root command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-pick-share-root",
-          "markdownDescription": "Denies the pick_share_root command without any pre-configured scope."
-        },
-        {
           "description": "Enables the preview_link_invite command without any pre-configured scope.",
           "type": "string",
           "const": "allow-preview-link-invite",
@@ -665,18 +641,6 @@
           "type": "string",
           "const": "deny-preview-link-invite",
           "markdownDescription": "Denies the preview_link_invite command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the publish_sharing_shortcuts command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-publish-sharing-shortcuts",
-          "markdownDescription": "Enables the publish_sharing_shortcuts command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the publish_sharing_shortcuts command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-publish-sharing-shortcuts",
-          "markdownDescription": "Denies the publish_sharing_shortcuts command without any pre-configured scope."
         },
         {
           "description": "Enables the receive_folder command without any pre-configured scope.",
@@ -787,18 +751,6 @@
           "markdownDescription": "Denies the reply_to_link_invite command without any pre-configured scope."
         },
         {
-          "description": "Enables the request_permissions command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-request-permissions",
-          "markdownDescription": "Enables the request_permissions command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the request_permissions command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-request-permissions",
-          "markdownDescription": "Denies the request_permissions command without any pre-configured scope."
-        },
-        {
           "description": "Enables the reveal_received command without any pre-configured scope.",
           "type": "string",
           "const": "allow-reveal-received",
@@ -869,18 +821,6 @@
           "type": "string",
           "const": "deny-share-received",
           "markdownDescription": "Denies the share_received command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the show_incoming_transfer_notification command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-show-incoming-transfer-notification",
-          "markdownDescription": "Enables the show_incoming_transfer_notification command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the show_incoming_transfer_notification command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-show-incoming-transfer-notification",
-          "markdownDescription": "Denies the show_incoming_transfer_notification command without any pre-configured scope."
         },
         {
           "description": "Enables the sign_in command without any pre-configured scope.",

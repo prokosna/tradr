@@ -39,6 +39,10 @@ use tradr_app::partial_sweep::sweep_stale_partials;
 use tradr_app::peer_trust::OwnAttestation;
 use tradr_app::sign_in::{SignInState, listener_peer_verifier};
 
+// Where ShareTargetActivity.kt copies a shared stream it cannot hand over open.
+#[cfg(target_os = "android")]
+const SHARED_INCOMING_DIR: &str = "shared_incoming";
+
 /// Returns the root identifier for the local downloads directory.
 pub fn downloads_root_id() -> RootId {
     RootId::new(1)
@@ -211,10 +215,17 @@ pub fn init_lifecycle<R: Runtime>(
             .path()
             .app_cache_dir()
             .map_err(|e| format!("could not resolve app cache directory: {e}"))?;
-        Arc::new(NativeVfs::new().with_scratch_dir(app_cache_dir))
+        let staged = app_cache_dir.join(SHARED_INCOMING_DIR);
+        Arc::new(
+            NativeVfs::new()
+                .with_scratch_dir(app_cache_dir)
+                .with_private_dir(app_data_dir.clone(), vec![staged]),
+        )
     };
     #[cfg(not(target_os = "android"))]
-    let vfs = Arc::new(NativeVfs::new());
+    let vfs = Arc::new(
+        NativeVfs::new().with_private_dir(app_data_dir.clone(), vec![downloads_dir.clone()]),
+    );
     vfs.register_root(downloads_root_id(), downloads_dir, false)
         .map_err(|e| format!("could not register downloads root: {e}"))?;
 

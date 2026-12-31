@@ -29,7 +29,7 @@ The **Refresh** button in the device-list header rechecks every device (shows "C
 - The list is kept until cleared (inline confirm "Clear this list? The files stay where they are.").
 - It shows the newest 50, then Show all.
 - Row actions, depending on platform:
-  - desktop: Open and Show in folder;
+  - desktop: Open and Show in folder. Open refuses a file that would start a program (`.exe`, `.sh`, `.desktop`, `.app` and the like); Show in folder still works;
   - Android: Open and Share.
 - A missing file shows "This file is no longer where it was saved."
 - The card names the receive folder.
@@ -44,7 +44,7 @@ The **Refresh** button in the device-list header rechecks every device (shows "C
 1. Account: "Signed in as `<email>`" (display only, from the verified token; "Signed in with your Google account." when it has none).
 2. Linked accounts (invite, paste a code, list with the "Let this account's devices open and change my folder" toggle).
 3. Add a device by address.
-4. Deliver when a device is offline. Connect by pasting a Brokr link; typing the address and token is a fallback. Once connected: status, Check now, Disconnect, Show link with Copy.
+4. Deliver when a device is offline. Connect by pasting a Brokr link; typing the address and token is a fallback. Once connected: status, how many deliveries were dropped unverified, Check now, Disconnect, Show link with Copy.
 5. About this device: "Version `<version>` (`<commit>`)". On Android also "Receiving in the background." or "Not receiving in the background. Files arrive only while Tradr is open." with Android's refusal underneath.
 6. Advanced (collapsed): Device ID, key backing, Attestation tools.
 

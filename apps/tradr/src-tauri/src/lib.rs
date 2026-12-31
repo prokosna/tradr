@@ -89,7 +89,6 @@ pub fn run() -> tauri::Result<()> {
     #[cfg(desktop)]
     let builder = {
         builder
-            .plugin(tauri_plugin_updater::Builder::new().build())
             .setup(|app| {
                 setup_desktop(app)?;
                 Ok(())

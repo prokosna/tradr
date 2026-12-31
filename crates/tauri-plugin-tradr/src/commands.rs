@@ -784,49 +784,6 @@ pub async fn rename_peer_entry(
     .await
 }
 
-/// Publishes dynamic sharing shortcuts to the platform share sheet.
-#[tauri::command]
-pub async fn publish_sharing_shortcuts<R: tauri::Runtime>(
-    #[allow(unused_variables)] app: tauri::AppHandle<R>,
-    #[allow(unused_variables)] peers: Vec<tradr_app::share::PeerShortcut>,
-) -> Result<(), String> {
-    if peers.is_empty() {
-        return Ok(());
-    }
-
-    #[cfg(target_os = "android")]
-    {
-        use tauri::Manager;
-        if let Some(handle_state) = app.try_state::<crate::android::AndroidPluginHandle<R>>() {
-            crate::android::publish_sharing_shortcuts(&handle_state.0, peers)?;
-        }
-    }
-
-    Ok(())
-}
-
-/// Launches the platform directory picker to choose a share root.
-///
-/// On Android, this delegates to SAF `ACTION_OPEN_DOCUMENT_TREE`, requests persistable permissions,
-/// and returns the `content://` URI string. If cancelled, returns `None`.
-#[tauri::command]
-pub async fn pick_share_root<R: tauri::Runtime>(
-    #[allow(unused_variables)] app: tauri::AppHandle<R>,
-) -> Result<Option<String>, String> {
-    #[cfg(target_os = "android")]
-    {
-        use tauri::Manager;
-        let handle_state = app
-            .try_state::<crate::android::AndroidPluginHandle<R>>()
-            .ok_or_else(|| "android plugin handle not found".to_string())?;
-        crate::android::pick_share_root(&handle_state.0).await
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        Ok(None)
-    }
-}
-
 /// Launches the platform document picker on Android, or returns None on desktop.
 #[tauri::command]
 pub async fn pick_files_to_send<R: tauri::Runtime>(
@@ -847,52 +804,6 @@ pub async fn pick_files_to_send<R: tauri::Runtime>(
     #[cfg(not(target_os = "android"))]
     {
         Ok(None)
-    }
-}
-
-/// Permission response mapping alias or name to granted state.
-pub type PermissionResponse = std::collections::HashMap<String, PermissionState>;
-
-/// Request argument specifying which permissions to request.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RequestPermissionsArgs {
-    /// Optional list of permission names or aliases to request.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub permissions: Option<Vec<String>>,
-}
-
-/// State of a requested permission.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum PermissionState {
-    /// Permission is granted.
-    Granted,
-    /// Permission is denied.
-    Denied,
-    /// Permission needs to be prompted.
-    Prompt,
-    /// Permission prompt with rationale explanation.
-    PromptWithRationale,
-}
-
-/// Requests specified permissions or all plugin permissions on mobile, or returns granted on desktop.
-#[tauri::command]
-pub async fn request_permissions<R: tauri::Runtime>(
-    #[allow(unused_variables)] app: tauri::AppHandle<R>,
-    permissions: Option<Vec<String>>,
-) -> Result<PermissionResponse, String> {
-    #[cfg(target_os = "android")]
-    {
-        use tauri::Manager;
-        let handle_state = app
-            .try_state::<crate::android::AndroidPluginHandle<R>>()
-            .ok_or_else(|| "android plugin handle not found".to_string())?;
-        crate::mobile::request_permissions(&handle_state.0, permissions).await
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        crate::desktop::request_permissions(permissions).await
     }
 }
 
@@ -924,62 +835,5 @@ pub async fn receive_service_status<R: tauri::Runtime>(
     #[cfg(not(target_os = "android"))]
     {
         Ok(None)
-    }
-}
-
-/// Checks current status of plugin permissions without prompting the user.
-#[tauri::command]
-pub async fn check_permissions<R: tauri::Runtime>(
-    #[allow(unused_variables)] app: tauri::AppHandle<R>,
-) -> Result<PermissionResponse, String> {
-    #[cfg(target_os = "android")]
-    {
-        use tauri::Manager;
-        let handle_state = app
-            .try_state::<crate::android::AndroidPluginHandle<R>>()
-            .ok_or_else(|| "android plugin handle not found".to_string())?;
-        crate::mobile::check_permissions(&handle_state.0).await
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        crate::desktop::check_permissions().await
-    }
-}
-
-/// Request argument for triggering an incoming transfer notification.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ShowIncomingTransferNotificationArgs {
-    /// Optional transfer session identifier.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transfer_id: Option<String>,
-    /// Optional display name of the sending peer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sender_name: Option<String>,
-}
-
-/// Triggers an incoming transfer notification with Accept and Decline actions on supported platforms.
-#[tauri::command]
-pub async fn show_incoming_transfer_notification<R: tauri::Runtime>(
-    #[allow(unused_variables)] app: tauri::AppHandle<R>,
-    transfer_id: Option<String>,
-    sender_name: Option<String>,
-) -> Result<(), String> {
-    #[cfg(target_os = "android")]
-    {
-        use tauri::Manager;
-        let handle_state = app
-            .try_state::<crate::android::AndroidPluginHandle<R>>()
-            .ok_or_else(|| "android plugin handle not found".to_string())?;
-        crate::android::show_incoming_transfer_notification(
-            &handle_state.0,
-            transfer_id,
-            sender_name,
-        )
-        .await
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        crate::desktop::show_incoming_transfer_notification(transfer_id, sender_name).await
     }
 }

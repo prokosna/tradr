@@ -13,11 +13,13 @@ UI layout and flows are in [12](12-user-interface.md).
 ### Sending (share sheet and in-app picker)
 
 - `ShareTargetActivity` (dialog theme) handles `SEND` and `SEND_MULTIPLE` for `*/*`.
+- Only `content://` URIs of **other apps' providers** are taken. A `file://` URI or one of Tradr's own providers would let another app pick out Tradr's private files.
+- Files are handed to the app in memory, never as extras on `MainActivity`, which any app can start. A share fills the tray and never sends by itself.
 - **A `content://` URI is never handed to Rust.** While the Activity is alive, Kotlin opens a `ParcelFileDescriptor`, detaches it and passes the fd. Rust adopts it once as a single-file root in `tradr-vfs` ([ADR-0023](adr/0023-one-unsafe-call-adopts-an-android-descriptor.md)), identified by an opaque registry id.
-- A descriptor that cannot be read at an offset (`statSize < 0`, i.e. a pipe) is copied to `cache/shared_incoming/<unique>/<display name>`. Copies are swept on the next plugin start.
+- A descriptor that cannot be read at an offset (`statSize < 0`, i.e. a pipe) is copied to `cache/shared_incoming/<unique>/<display name>`. Copying stops before free space falls below 256 MB. Copies are swept on the next plugin start.
 - The filename comes from `COLUMN_DISPLAY_NAME`, not from the URI.
 - In-app **Select Files** uses the plugin command `pick_files_to_send` (`ACTION_OPEN_DOCUMENT`, multiple) and the same processing path, never `plugin-dialog` (which returns URIs).
-- Sharing Shortcuts (direct share targets) are designed but not built.
+- There are no Sharing Shortcuts (direct share targets).
 
 ### Receiving
 
@@ -36,13 +38,17 @@ UI layout and flows are in [12](12-user-interface.md).
 
 ### Permissions
 
-Requested individually, the first time a feature needs them. Refusing one disables only that feature.
+None is asked for at run time. Without `POST_NOTIFICATIONS`, which the user can grant in Android's settings, the resident notification is hidden from the drawer and receiving still works.
 
 | Permission | API | For |
 |---|---|---|
 | `POST_NOTIFICATIONS` | 33+ | notifications |
 | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CONNECTED_DEVICE`, `CHANGE_WIFI_MULTICAST_STATE` | — | resident receive |
 | `INTERNET`, `ACCESS_NETWORK_STATE` | — | network |
+
+### Backup
+
+Off, both cloud and device-to-device (`allowBackup="false"`, `data_extraction_rules.xml`): app data holds the Device Key and Link Secrets, and a copied key would make two devices one.
 
 ### Sign-in
 
