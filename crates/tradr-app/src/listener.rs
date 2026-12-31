@@ -611,7 +611,8 @@ where
                         let accept_frame =
                             encode_transfer_accept_frame(&transfer_accept, session.peer_max_frame_size())
                                 .map_err(ListenerError::OfferFrame)?;
-                        control_send
+                        let mut control = claim.guard_send(control_send.as_mut());
+                        control
                             .write_all(&accept_frame)
                             .await
                             .map_err(ListenerError::Transport)?;
@@ -632,6 +633,7 @@ where
                             }
                             .map_err(ListenerError::Transport)?;
                             let mut data_recv = claim.guard(data_recv.as_mut());
+                            let mut data_send = claim.guard_send(data_send.as_mut());
 
                             let recv_req = ReceiveRequest {
                                 root: params.root,
@@ -644,16 +646,21 @@ where
                             };
 
                             let mut streams = SessionStreams {
-                                control_send: control_send.as_mut(),
+                                control_send: &mut control,
                                 control_recv: control_recv.as_mut(),
-                                data_send: data_send.as_mut(),
+                                data_send: &mut data_send,
                                 data_recv: &mut data_recv,
                             };
 
-                            let placed = receive_file(vfs, &recv_req, verifier, &mut streams)
-                                .await
-                                .map_err(ListenerError::TransferSession)?;
-                            placed_paths.push(placed);
+                            match receive_file(vfs, &recv_req, verifier, &mut streams).await {
+                                Ok(placed) => placed_paths.push(placed),
+                                Err(e) => {
+                                    if let TransferSessionError::Unconfirmed { placed, .. } = &e {
+                                        placed_paths.push(placed.clone());
+                                    }
+                                    return Err(ListenerError::TransferSession(e));
+                                }
+                            }
                         }
 
                         if let Err(e) = remove_partial_dir(vfs, params.root, offer.transfer_id()).await
