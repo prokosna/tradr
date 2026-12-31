@@ -100,6 +100,7 @@ pub fn open_link_invite(
     own_name: State<'_, OwnDisplayName>,
 ) -> Result<LinkInviteDto, String> {
     let identity = identity_state.public_identity()?;
+    let generation = invites.generation();
     let token = sign_in_state
         .id_token()
         .ok_or_else(|| "sign in on this device before showing an invite".to_string())?;
@@ -121,7 +122,9 @@ pub fn open_link_invite(
         .map(|word| word.to_string())
         .collect();
 
-    invites.open(invite).map_err(|e| e.to_string())?;
+    invites
+        .open(generation, invite)
+        .map_err(|e| e.to_string())?;
 
     Ok(LinkInviteDto { blob, fingerprint })
 }

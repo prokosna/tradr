@@ -286,7 +286,9 @@ async fn run_test() {
     );
 
     let invites = Arc::new(LinkInviteState::new());
-    invites.open(invite.clone()).expect("open invite");
+    invites
+        .open(invites.generation(), invite.clone())
+        .expect("open invite");
 
     let alice_trust = test_trust();
     let bob_trust = test_trust();
