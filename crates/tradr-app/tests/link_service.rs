@@ -5,8 +5,10 @@
 //! reaches the verifier, and what the invite window survives.
 
 use std::cell::Cell;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 use std::time::Instant;
 
 use base64::Engine as _;
@@ -209,6 +211,15 @@ impl JwksFetch for CountingFetch {
     }
 }
 
+// A provider that never answers, which holds an exchange in verification.
+struct SilentFetch;
+
+impl JwksFetch for SilentFetch {
+    fn fetch<'a>(&'a self, _jwks_uri: &'a str) -> BoxFuture<'a, Result<Vec<u8>, String>> {
+        Box::pin(std::future::pending())
+    }
+}
+
 #[derive(Default)]
 struct MemoryStore {
     slots: Mutex<Vec<(String, Vec<u8>)>>,
@@ -318,7 +329,7 @@ impl ProposalSink for AnsweringSink {
 
         if let Some(decision) = self.decision.lock().expect("not poisoned").take() {
             self.invites
-                .answer(decision)
+                .answer(&proposal.link_id, decision)
                 .expect("the parked decision is answerable exactly once");
         }
         Ok(())
@@ -391,15 +402,23 @@ fn fixture(
     invites: Arc<LinkInviteState>,
     sink: Arc<dyn ProposalSink>,
 ) -> (Fixture, tempfile::TempDir) {
+    let trust = PeerTrust::new(profile(), CountingFetch::serving(&[published_key(KID)]));
+    trust
+        .install(JWKS_URI, &document(&[published_key(KID)]))
+        .expect("a well-formed document");
+    fixture_trusting(trust, invites, sink)
+}
+
+fn fixture_trusting(
+    trust: PeerTrust,
+    invites: Arc<LinkInviteState>,
+    sink: Arc<dyn ProposalSink>,
+) -> (Fixture, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let registry = Arc::new(Mutex::new(
         LinkRegistry::load(&dir.path().join("links.json")).expect("a missing file is empty"),
     ));
     let secrets = Arc::new(MemoryStore::default());
-    let trust = PeerTrust::new(profile(), CountingFetch::serving(&[published_key(KID)]));
-    trust
-        .install(JWKS_URI, &document(&[published_key(KID)]))
-        .expect("a well-formed document");
 
     let service = LinkService::new(
         invites.clone(),
@@ -641,7 +660,7 @@ async fn the_first_answer_takes_the_pending_place_and_a_second_finds_nothing() {
 
     let invites = Arc::new(LinkInviteState::new());
     let sink = AnsweringSink::new(invites.clone(), LinkDecision::Approve);
-    let (f, _dir) = fixture(invites, sink);
+    let (f, _dir) = fixture(invites, sink.clone());
     f.invites
         .open(an_invite(&alice, invite_id(9), half(0xA1)))
         .expect("nothing is pending");
@@ -668,8 +687,9 @@ async fn the_first_answer_takes_the_pending_place_and_a_second_finds_nothing() {
         f.invites.pending().is_none(),
         "the answer took the parked proposal with it"
     );
+    let seen = sink.seen();
     assert!(matches!(
-        f.invites.answer(LinkDecision::Approve),
+        f.invites.answer(&seen[0].link_id, LinkDecision::Approve),
         Err(InviteWindowError::NoPendingDecision)
     ));
 }
@@ -893,4 +913,144 @@ async fn a_wait_that_reaches_the_deadline_leaves_no_parked_decision_behind() {
     f.invites
         .open(an_invite(&alice, invite_id(4), half(0xC3)))
         .expect("a fresh invite opens once the abandoned decision is gone");
+}
+
+// ---- One exchange at a time ----------------------------------------------
+
+// Runs `exchange` as far as it goes without anything else happening.
+fn poll_once<F: Future + ?Sized>(exchange: Pin<&mut F>) -> Poll<F::Output> {
+    exchange.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+// The invite is spent the moment a reply takes it, but nothing is parked
+// until its token is checked. An invite opened in that gap would put a
+// second proposal on the screen beside the first.
+#[tokio::test]
+async fn a_new_invite_is_refused_while_a_reply_is_still_being_verified() {
+    let alice = identity(1);
+    let bob = identity(2);
+    let invites = Arc::new(LinkInviteState::new());
+    let trust = PeerTrust::new(profile(), Arc::new(SilentFetch));
+    let (f, _dir) = fixture_trusting(trust, invites, Arc::new(SilentSink));
+    f.invites
+        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .expect("nothing is pending");
+
+    let mut send = RecordingSend {
+        written: f.written.clone(),
+    };
+    let mut exchange = f.service.serve(
+        &mut send,
+        a_reply(invite_id(9), &bob, half(0xB2)),
+        bob.device_id(),
+        MAX_FRAME,
+    );
+    assert!(poll_once(exchange.as_mut()).is_pending());
+    assert!(f.invites.pending().is_none(), "nothing is verified yet");
+
+    assert!(matches!(
+        f.invites.open(an_invite(&alice, invite_id(4), half(0xC3))),
+        Err(InviteWindowError::DecisionPending)
+    ));
+}
+
+#[tokio::test]
+async fn an_answer_naming_another_proposal_leaves_the_parked_one_waiting() {
+    let alice = identity(1);
+    let bob = identity(2);
+    let invites = Arc::new(LinkInviteState::new());
+    let (f, _dir) = fixture(invites, Arc::new(UnansweringSink));
+    f.invites
+        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .expect("nothing is pending");
+
+    let mut send = RecordingSend {
+        written: f.written.clone(),
+    };
+    let mut exchange = f.service.serve(
+        &mut send,
+        a_reply(invite_id(9), &bob, half(0xB2)),
+        bob.device_id(),
+        MAX_FRAME,
+    );
+    assert!(poll_once(exchange.as_mut()).is_pending());
+
+    assert!(matches!(
+        f.invites.answer(&"0".repeat(32), LinkDecision::Approve),
+        Err(InviteWindowError::NoPendingDecision)
+    ));
+    let shown = f.invites.pending().expect("the proposal is still parked");
+    assert!(poll_once(exchange.as_mut()).is_pending(), "nobody answered");
+
+    f.invites
+        .answer(&shown.link_id, LinkDecision::Approve)
+        .expect("the proposal on the screen is answerable");
+    let outcome = exchange.await.expect("an approved exchange completes");
+    assert!(matches!(
+        outcome,
+        tradr_app::link_exchange::LinkOutcome::Linked(_)
+    ));
+}
+
+// The replier can hang up at any point, and the listener drops the exchange
+// with it. A window that stayed taken would refuse every later invite.
+#[tokio::test]
+async fn a_dropped_exchange_frees_the_window() {
+    let alice = identity(1);
+    let bob = identity(2);
+    let invites = Arc::new(LinkInviteState::new());
+    let (f, _dir) = fixture(invites, Arc::new(UnansweringSink));
+    f.invites
+        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .expect("nothing is pending");
+
+    let mut send = RecordingSend {
+        written: f.written.clone(),
+    };
+    let mut exchange = f.service.serve(
+        &mut send,
+        a_reply(invite_id(9), &bob, half(0xB2)),
+        bob.device_id(),
+        MAX_FRAME,
+    );
+    assert!(poll_once(exchange.as_mut()).is_pending());
+    assert!(f.invites.pending().is_some(), "a person is being asked");
+    drop(exchange);
+
+    assert!(f.invites.pending().is_none());
+    f.invites
+        .open(an_invite(&alice, invite_id(4), half(0xC3)))
+        .expect("the window is free again");
+}
+
+// Switching accounts closes the window: whoever is waiting is declined, and
+// nothing is recorded under the account that is leaving.
+#[tokio::test]
+async fn closing_the_window_declines_the_exchange_in_it() {
+    let alice = identity(1);
+    let bob = identity(2);
+    let invites = Arc::new(LinkInviteState::new());
+    let (f, _dir) = fixture(invites, Arc::new(UnansweringSink));
+    f.invites
+        .open(an_invite(&alice, invite_id(9), half(0xA1)))
+        .expect("nothing is pending");
+
+    let mut send = RecordingSend {
+        written: f.written.clone(),
+    };
+    let mut exchange = f.service.serve(
+        &mut send,
+        a_reply(invite_id(9), &bob, half(0xB2)),
+        bob.device_id(),
+        MAX_FRAME,
+    );
+    assert!(poll_once(exchange.as_mut()).is_pending());
+    f.invites.close();
+
+    let outcome = exchange.await.expect("a decline is a completed exchange");
+    assert!(matches!(
+        outcome,
+        tradr_app::link_exchange::LinkOutcome::Declined { .. }
+    ));
+    assert!(f.registry.lock().expect("not poisoned").links().is_empty());
 }

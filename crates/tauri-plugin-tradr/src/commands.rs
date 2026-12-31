@@ -27,8 +27,8 @@ use tradr_app::browse::{
 use tradr_app::capabilities::LocalCapabilities;
 use tradr_app::known_store::{KnownDeviceRecorder, KnownDevicesStore};
 use tradr_app::peers::{
-    PeerInfo, StaticPeerInfo, connect_and_pin, drain_peer_sources, peer_info, recheck_mdns_peers,
-    resolve_peer,
+    PeerInfo, StaticPeerInfo, connect_to_peer, drain_peer_sources, peer_info, pin_once_verified,
+    recheck_mdns_peers, resolve_peer,
 };
 use tradr_app::send::{execute_send_files_with_progress, resolve_send_items};
 use tradr_app::share::SharedFilePayload;
@@ -204,63 +204,63 @@ pub async fn send_files<R: tauri::Runtime>(
         }
     };
 
-    let send_result =
-        async {
-            let resolved = {
+    let send_result = async {
+        let resolved = {
+            let list = peer_list.lock().await;
+            let registry = static_peer_registry.lock().await;
+            resolve_peer(&peer_id, &list, &registry, transports.as_ref())?
+        };
+        let (channel, pending_pin) = match connect_to_peer(transports.as_ref(), resolved).await {
+            Ok(dialled) => dialled,
+            Err(dial_err) => {
                 let list = peer_list.lock().await;
-                let registry = static_peer_registry.lock().await;
-                resolve_peer(&peer_id, &list, &registry, transports.as_ref())?
-            };
-            let channel =
-                match connect_and_pin(transports.as_ref(), static_peer_registry.inner(), resolved)
-                    .await
-                {
-                    Ok(channel) => channel,
-                    Err(dial_err) => {
-                        let list = peer_list.lock().await;
-                        if let Err(e) = recheck_mdns_peers(&list, Some(&peer_id), &|key| {
-                            mdns_recheck.recheck(key).map_err(|err| err.to_string())
-                        }) {
-                            eprintln!("failed to recheck peer {peer_id}: {e}");
-                        }
-                        return Err(dial_err);
-                    }
-                };
+                if let Err(e) = recheck_mdns_peers(&list, Some(&peer_id), &|key| {
+                    mdns_recheck.recheck(key).map_err(|err| err.to_string())
+                }) {
+                    eprintln!("failed to recheck peer {peer_id}: {e}");
+                }
+                return Err(dial_err);
+            }
+        };
 
-            let public_identity = identity_state.public_identity()?;
-            let key_store = identity_state.key_store()?;
-            let attestation_token = sign_in_state
-                .id_token()
-                .ok_or_else(|| "sign in before sending files".to_string())?;
-            let verify_attestation = peer_verifier(
+        let public_identity = identity_state.public_identity()?;
+        let key_store = identity_state.key_store()?;
+        let attestation_token = sign_in_state
+            .id_token()
+            .ok_or_else(|| "sign in before sending files".to_string())?;
+        let verify_attestation = pin_once_verified(
+            static_peer_registry.inner(),
+            pending_pin,
+            peer_verifier(
                 peer_trust_state.peer_trust()?,
                 sign_in_state.inner().clone(),
                 link_registry.registry()?,
                 Arc::new(SystemClock),
-            );
+            ),
+        );
 
-            let app_handle = app.clone();
-            execute_send_files_with_progress(
-                channel.as_ref(),
-                vfs.as_ref(),
-                &items,
-                &public_identity,
-                key_store.as_ref(),
-                attestation_token,
-                capabilities.get(),
-                Some(known_devices.inner().as_ref() as &dyn KnownDeviceRecorder),
-                unfinished_sends.inner(),
-                verify_attestation,
-                move |progress| {
-                    use tauri::Emitter;
-                    if let Err(e) = app_handle.emit("transfer-progress", &progress) {
-                        eprintln!("emit transfer-progress event failed: {e}");
-                    }
-                },
-            )
-            .await
-        }
-        .await;
+        let app_handle = app.clone();
+        execute_send_files_with_progress(
+            channel.as_ref(),
+            vfs.as_ref(),
+            &items,
+            &public_identity,
+            key_store.as_ref(),
+            attestation_token,
+            capabilities.get(),
+            Some(known_devices.inner().as_ref() as &dyn KnownDeviceRecorder),
+            unfinished_sends.inner(),
+            verify_attestation,
+            move |progress| {
+                use tauri::Emitter;
+                if let Err(e) = app_handle.emit("transfer-progress", &progress) {
+                    eprintln!("emit transfer-progress event failed: {e}");
+                }
+            },
+        )
+        .await
+    }
+    .await;
 
     #[cfg(target_os = "android")]
     if let Some((adopted, ids)) = adopted_ctx {
@@ -303,7 +303,7 @@ async fn prepare_browse<'a>(
     (
         Box<dyn SecureChannel>,
         BrowseAuth<'a>,
-        impl FnOnce(AttestationRequest) -> BoxFuture<'static, Result<TrustTier, String>>,
+        impl FnOnce(AttestationRequest) -> BoxFuture<'a, Result<TrustTier, String>>,
     ),
     String,
 > {
@@ -320,7 +320,7 @@ async fn prepare_browse<'a>(
         let registry = ctx.static_peer_registry.lock().await;
         resolve_peer(peer_id, &list, &registry, ctx.transports)?
     };
-    let channel = connect_and_pin(ctx.transports, ctx.static_peer_registry, resolved).await?;
+    let (channel, pending_pin) = connect_to_peer(ctx.transports, resolved).await?;
 
     let attestation_token = ctx
         .sign_in_state
@@ -333,11 +333,15 @@ async fn prepare_browse<'a>(
         capabilities: ctx.capabilities.get(),
         known_devices: Some(ctx.known_devices),
     };
-    let verify_attestation = peer_verifier(
-        ctx.peer_trust_state.peer_trust()?,
-        ctx.sign_in_state.clone(),
-        ctx.link_registry.registry()?,
-        Arc::new(SystemClock),
+    let verify_attestation = pin_once_verified(
+        ctx.static_peer_registry,
+        pending_pin,
+        peer_verifier(
+            ctx.peer_trust_state.peer_trust()?,
+            ctx.sign_in_state.clone(),
+            ctx.link_registry.registry()?,
+            Arc::new(SystemClock),
+        ),
     );
 
     Ok((channel, auth, verify_attestation))

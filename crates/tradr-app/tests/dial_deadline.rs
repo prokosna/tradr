@@ -3,12 +3,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tradr_app::peers::{DIAL_DEADLINE, ResolvedPeer, connect_and_pin};
+use tradr_app::peers::{DIAL_DEADLINE, ResolvedPeer, connect_to_peer};
 use tradr_core::{
     BoxFuture, Candidate, DeviceId, Incoming, PeerExpectation, RecvStream, SecureChannel,
     SendStream, Transport, TransportError, TransportId,
 };
-use tradr_discovery::StaticPeerRegistry;
 use tradr_transport::set::TransportSet;
 
 const DIRECT_QUIC: TransportId = TransportId::new("direct-quic");
@@ -105,20 +104,12 @@ impl Transport for StubTransport {
     }
 }
 
-fn empty_registry(dir: &tempfile::TempDir) -> StaticPeerRegistry {
-    let (registry, _source) = StaticPeerRegistry::load(&dir.path().join("static-peers.json"))
-        .expect("load empty registry");
-    registry
-}
-
 fn quic_candidate() -> Candidate {
     Candidate::new(DIRECT_QUIC, QUIC_ADDRESS).expect("valid quic candidate")
 }
 
 #[tokio::test(start_paused = true)]
 async fn never_completing_dial_fails_with_deadline_error() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let registry = tokio::sync::Mutex::new(empty_registry(&dir));
     let transport = Arc::new(StubTransport {
         id: DIRECT_QUIC,
         action: ConnectAction::NeverCompletes,
@@ -131,7 +122,7 @@ async fn never_completing_dial_fails_with_deadline_error() {
         pin_target: None,
     };
 
-    let err = match connect_and_pin(&transports, &registry, resolved).await {
+    let err = match connect_to_peer(&transports, resolved).await {
         Ok(_) => panic!("never-completing dial must fail on deadline"),
         Err(e) => e,
     };
@@ -144,8 +135,6 @@ async fn never_completing_dial_fails_with_deadline_error() {
 
 #[tokio::test(start_paused = true)]
 async fn never_completing_dial_is_still_pending_before_deadline() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let registry = tokio::sync::Mutex::new(empty_registry(&dir));
     let transport = Arc::new(StubTransport {
         id: DIRECT_QUIC,
         action: ConnectAction::NeverCompletes,
@@ -158,7 +147,7 @@ async fn never_completing_dial_is_still_pending_before_deadline() {
         pin_target: None,
     };
 
-    let mut dial_future = std::pin::pin!(connect_and_pin(&transports, &registry, resolved));
+    let mut dial_future = std::pin::pin!(connect_to_peer(&transports, resolved));
 
     tokio::select! {
         biased;
@@ -181,8 +170,6 @@ async fn never_completing_dial_is_still_pending_before_deadline() {
 
 #[tokio::test(start_paused = true)]
 async fn immediate_refusal_returns_own_error_not_deadline() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let registry = tokio::sync::Mutex::new(empty_registry(&dir));
     let transport = Arc::new(StubTransport {
         id: DIRECT_QUIC,
         action: ConnectAction::RefuseImmediately(TransportError::Rejected),
@@ -195,7 +182,7 @@ async fn immediate_refusal_returns_own_error_not_deadline() {
         pin_target: None,
     };
 
-    let err = match connect_and_pin(&transports, &registry, resolved).await {
+    let err = match connect_to_peer(&transports, resolved).await {
         Ok(_) => panic!("immediate refusal must fail"),
         Err(e) => e,
     };
@@ -210,8 +197,6 @@ async fn immediate_refusal_returns_own_error_not_deadline() {
 
 #[tokio::test(start_paused = true)]
 async fn connection_succeeding_before_deadline_is_not_cut_off() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let registry = tokio::sync::Mutex::new(empty_registry(&dir));
     let peer_id = DeviceId::from_bytes(&[2u8; 16]).expect("valid device id");
     let transport = Arc::new(StubTransport {
         id: DIRECT_QUIC,
@@ -225,8 +210,8 @@ async fn connection_succeeding_before_deadline_is_not_cut_off() {
         pin_target: None,
     };
 
-    let channel = match connect_and_pin(&transports, &registry, resolved).await {
-        Ok(c) => c,
+    let channel = match connect_to_peer(&transports, resolved).await {
+        Ok((c, _)) => c,
         Err(e) => panic!("dial should succeed before deadline: {e}"),
     };
 

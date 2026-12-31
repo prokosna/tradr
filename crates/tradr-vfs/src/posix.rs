@@ -18,7 +18,8 @@ use tradr_core::{
 };
 
 use crate::sanitization::{
-    check_deny_list, check_deny_list_write, is_denied_for_write, partial_root_rel_path,
+    check_deny_list, check_deny_list_rename, check_deny_list_write, is_denied_for_write,
+    partial_root_rel_path,
 };
 
 #[derive(Debug, Clone)]
@@ -377,8 +378,7 @@ fn rename_internal(
     if root.read_only {
         return Err(VfsError::ReadOnly);
     }
-    check_deny_list_write(from)?;
-    check_deny_list(to)?;
+    check_deny_list_rename(from, to)?;
     if from.as_str().is_empty() || to.as_str().is_empty() {
         return Err(VfsError::WrongKind);
     }

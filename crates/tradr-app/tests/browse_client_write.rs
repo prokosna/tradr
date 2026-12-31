@@ -111,7 +111,7 @@ async fn setup_harness(allow_client: bool) -> TestHarness {
 
     let access = Arc::new(BrowseAccess::new());
     if allow_client {
-        access.record(client_id.device_id(), true);
+        access.record(access.epoch(), client_id.device_id(), true);
     }
 
     let server_id_clone = server_id.clone();

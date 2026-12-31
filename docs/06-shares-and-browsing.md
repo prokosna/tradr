@@ -8,7 +8,7 @@
   - a `SameAccount` peer is always allowed;
   - a `Linked` peer is allowed only if this device's Link record has `full_access`, a per-link toggle in Linking that grants one direction only;
   - anyone else is refused.
-- The listener refuses a Browse stream without that grant with `Refused{NO_ACCESS}`.
+- The listener refuses a Browse stream without that grant with `Refused{NO_ACCESS}`. Removing a Link, changing its `full_access` or switching accounts **revokes every remembered decision**: open streams are refused at their next request, a transfer offered on an old connection is refused, and peers are classified again when they reconnect.
 - Operations and wire messages are listed in [04](04-protocol.md#browse-plane). Uploads land under `.tradr-partial` and are renamed into place, and each is reported as an arrival (Received list). Downloads from a peer are staged the same way on this side. `content_hash` is not checked on upload or download yet.
 - The UI words each `Refused` reason for a person (for example "that name is already taken").
 
@@ -33,6 +33,8 @@ Resolution:
 *.pem *.key *.p12 *.pfx *.keystore *.jks  .env .env.*  id_rsa* id_ed25519* id_ecdsa*
 .tradr-partial (from peers)
 ```
+
+- Renaming a directory a multi-component pattern runs through (`.docker`, `.config`) is refused, since it would carry the denied child to an allowed name.
 
 - A pattern matches **path components**, not whole paths. A pattern containing `/` matches a consecutive run of components, and `*` never crosses a separator. Matching folds Unicode case and drops ignorable code points, because APFS and casefolded ext4/f2fs open `.ssh` under other spellings.
 - A denied entry is omitted from listings and refused by every operation.

@@ -15,11 +15,12 @@ fn create_temp_sibling(path: &Path) -> std::io::Result<(std::fs::File, PathBuf)>
             .unwrap_or_default();
         name.push(format!(".tmp-{}-{count}", std::process::id()));
         let temp = path.with_file_name(name);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-        {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // These files name accounts, devices and addresses that are nobody else's business.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(&temp) {
             Ok(file) => return Ok((file, temp)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),

@@ -228,6 +228,8 @@ pub enum BrowseDomainError {
     InvalidWriteMode,
     /// Fs change kind is invalid.
     InvalidFsChangeKind,
+    /// A listed entry is neither a file nor a directory.
+    InvalidEntryKind,
     /// A codec encoding or decoding error.
     CodecError(String),
     /// An unsupported message was received.
@@ -242,6 +244,7 @@ impl std::fmt::Display for BrowseDomainError {
             Self::InvalidContentHash(len) => write!(f, "invalid content hash length: {}", len),
             Self::InvalidWriteMode => write!(f, "invalid write mode"),
             Self::InvalidFsChangeKind => write!(f, "invalid fs change kind"),
+            Self::InvalidEntryKind => write!(f, "invalid entry kind"),
             Self::CodecError(s) => write!(f, "codec error: {}", s),
             Self::UnsupportedMessage => write!(f, "unsupported message"),
         }
@@ -281,6 +284,29 @@ pub enum BrowseMessage {
     FsEvent(FsEvent),
 }
 
+impl BrowseMessage {
+    // Every path a request names, so that one check covers them all.
+    fn paths(&self) -> impl Iterator<Item = &RelPath> {
+        let (first, second) = match self {
+            Self::ListDir(m) => (Some(&m.path), None),
+            Self::Stat(m) => (Some(&m.path), None),
+            Self::ReadFile(m) => (Some(&m.path), None),
+            Self::WriteFile(m) => (Some(&m.path), None),
+            Self::Mkdir(m) => (Some(&m.path), None),
+            Self::Delete(m) => (Some(&m.path), None),
+            Self::Watch(m) => (Some(&m.path), None),
+            Self::Rename(m) => (Some(&m.from), Some(&m.to)),
+            Self::DirListing(_)
+            | Self::StatResult(_)
+            | Self::ReadFileBegin(_)
+            | Self::Ack(_)
+            | Self::Refused(_)
+            | Self::FsEvent(_) => (None, None),
+        };
+        first.into_iter().chain(second)
+    }
+}
+
 /// Allows `tradr-core` to decode framed wire bytes into domain types without taking
 /// a cyclic dependency on `tradr-proto` where the protobuf types and framing live.
 pub trait BrowseCodec: Send + Sync {
@@ -306,6 +332,9 @@ pub trait UploadPaths: Send + Sync {
     /// Returns a fresh (directory, file) pair under the partial root.
     fn staging(&self) -> Result<(RelPath, RelPath), VfsError>;
 
+    /// Whether `path` lies in the partial root, which no peer may name.
+    fn is_staging(&self, path: &RelPath) -> bool;
+
     /// Resolves a collision-free target path according to the receive collision rule.
     fn free_name<'a>(
         &'a self,
@@ -320,7 +349,9 @@ struct BrowseContext<'a> {
     vfs: &'a dyn Vfs,
     root: RootId,
     max_frame_size: u32,
+    peer_max_frame_size: u32,
     uploads: &'a dyn UploadPaths,
+    still_allowed: &'a (dyn Fn() -> bool + Send + Sync),
     placed: std::sync::Mutex<Vec<RelPath>>,
 }
 
@@ -330,6 +361,13 @@ struct StreamBuffer {
 }
 
 const MAX_PLACEMENT_ATTEMPTS: usize = 32;
+
+// `PATH_MAX` on Linux. A frame has room for a tree far too deep for any other program to delete.
+const MAX_REQUEST_PATH_LEN: usize = 4096;
+
+// Both documented beside `ListDir.limit` in browse.proto.
+const DEFAULT_LIST_LIMIT: u32 = 500;
+const MAX_LIST_LIMIT: u32 = 2000;
 
 struct StagedUpload<'a> {
     target_path: RelPath,
@@ -366,10 +404,11 @@ fn refusal_for(err: VfsError) -> RefusalReason {
 }
 
 /// The Browse plane handler, reading requests from `recv` and writing responses to `send`.
-/// Returns the files a peer's `WriteFile` requests placed, so the caller can
-/// report them as arrivals, together with how the stream ended. A peer that
-/// closes the connection right after its `Ack` ends the stream in error, and
-/// what it placed is still placed.
+/// Returns the files placed for the peer, to report as arrivals, together with how the
+/// stream ended: a peer that hangs up after its `Ack` ends it in error, its files placed.
+///
+/// `still_allowed` is asked before every request, so revoking access ends an open stream.
+#[allow(clippy::too_many_arguments)]
 pub async fn handle_browse_stream<'a>(
     recv: &'a mut dyn RecvStream,
     send: &'a mut dyn SendStream,
@@ -377,14 +416,18 @@ pub async fn handle_browse_stream<'a>(
     vfs: &'a dyn Vfs,
     root: crate::RootId,
     max_frame_size: u32,
+    peer_max_frame_size: u32,
     uploads: &'a dyn UploadPaths,
+    still_allowed: &'a (dyn Fn() -> bool + Send + Sync),
 ) -> (Vec<RelPath>, Result<(), crate::channel::TransportError>) {
     let ctx = BrowseContext {
         codec,
         vfs,
         root,
         max_frame_size,
+        peer_max_frame_size,
         uploads,
+        still_allowed,
         placed: std::sync::Mutex::new(Vec::new()),
     };
     let ended = serve_browse(recv, send, &ctx).await;
@@ -431,7 +474,7 @@ async fn serve_browse(
                                 });
                                 let encoded = ctx
                                     .codec
-                                    .encode_frame(&resp, ctx.max_frame_size)
+                                    .encode_frame(&resp, ctx.peer_max_frame_size)
                                     .map_err(|_| {
                                         crate::channel::TransportError::Io(
                                             std::io::ErrorKind::InvalidData,
@@ -462,38 +505,36 @@ async fn send_ack(send: &mut dyn SendStream, ctx: &BrowseContext<'_>) -> Result<
     });
     let encoded = ctx
         .codec
-        .encode_frame(&resp, ctx.max_frame_size)
+        .encode_frame(&resp, ctx.peer_max_frame_size)
         .map_err(|_| crate::channel::TransportError::Io(std::io::ErrorKind::InvalidData))?;
     send.write_all(&encoded).await?;
     Ok(())
 }
 
-fn remove_dir_recursive<'a>(
-    vfs: &'a dyn Vfs,
-    root: RootId,
-    path: &'a RelPath,
-) -> BoxFuture<'a, Result<(), VfsError>> {
-    Box::pin(async move {
-        let entries = vfs.list(root, path).await?;
-        for entry in entries {
-            let child_str = if path.as_str().is_empty() {
+// A loop rather than recursion: a peer chooses how deep the tree is.
+async fn remove_dir_recursive(vfs: &dyn Vfs, root: RootId, path: &RelPath) -> Result<(), VfsError> {
+    let mut unlisted = vec![path.clone()];
+    let mut emptied = Vec::new();
+    while let Some(dir) = unlisted.pop() {
+        for entry in vfs.list(root, &dir).await? {
+            let child_str = if dir.as_str().is_empty() {
                 entry.name
             } else {
-                format!("{}/{}", path.as_str(), entry.name)
+                format!("{}/{}", dir.as_str(), entry.name)
             };
-            let child_rel = RelPath::new(&child_str).map_err(|_| VfsError::OutsideRoot)?;
+            let child = RelPath::new(&child_str).map_err(|_| VfsError::OutsideRoot)?;
             match entry.kind {
-                EntryKind::Directory => {
-                    remove_dir_recursive(vfs, root, &child_rel).await?;
-                }
-                EntryKind::File => {
-                    vfs.remove(root, &child_rel).await?;
-                }
+                EntryKind::Directory => unlisted.push(child),
+                EntryKind::File => vfs.remove(root, &child).await?,
             }
         }
-        vfs.remove(root, path).await?;
-        Ok(())
-    })
+        emptied.push(dir);
+    }
+    // A directory is always listed before the ones inside it.
+    for dir in emptied.iter().rev() {
+        vfs.remove(root, dir).await?;
+    }
+    Ok(())
 }
 
 async fn handle_write_file(
@@ -683,6 +724,14 @@ async fn handle_message(
     ctx: &BrowseContext<'_>,
     buffer: &mut StreamBuffer,
 ) -> Result<(), BrowseFailure> {
+    if !(ctx.still_allowed)() {
+        return Err(BrowseFailure::Refused(RefusalReason::NoAccess));
+    }
+    let refused =
+        |path: &RelPath| path.as_str().len() > MAX_REQUEST_PATH_LEN || ctx.uploads.is_staging(path);
+    if msg.paths().any(refused) {
+        return Err(BrowseFailure::Refused(RefusalReason::NotAllowed));
+    }
     match msg {
         BrowseMessage::ListDir(req) => {
             let entries = ctx
@@ -704,16 +753,12 @@ async fn handle_message(
                     .unwrap_or(0)
             };
 
-            let limit = if req.limit == 0 {
-                500
-            } else {
-                req.limit as usize
+            let limit = match req.limit {
+                0 => DEFAULT_LIST_LIMIT,
+                asked => asked.min(MAX_LIST_LIMIT),
             };
-            let mut end_idx = start_idx + limit;
+            let end_idx = start_idx.saturating_add(limit as usize).min(sorted.len());
             let has_more = end_idx < sorted.len();
-            if end_idx > sorted.len() {
-                end_idx = sorted.len();
-            }
 
             let page = sorted[start_idx..end_idx].to_vec();
             let next_cursor = if has_more {
@@ -730,7 +775,7 @@ async fn handle_message(
 
             let encoded = ctx
                 .codec
-                .encode_frame(&resp, ctx.max_frame_size)
+                .encode_frame(&resp, ctx.peer_max_frame_size)
                 .map_err(|_| crate::channel::TransportError::Io(std::io::ErrorKind::InvalidData))?;
             send.write_all(&encoded).await?;
         }
@@ -756,7 +801,7 @@ async fn handle_message(
             let resp = BrowseMessage::StatResult(StatResult { entry });
             let encoded = ctx
                 .codec
-                .encode_frame(&resp, ctx.max_frame_size)
+                .encode_frame(&resp, ctx.peer_max_frame_size)
                 .map_err(|_| crate::channel::TransportError::Io(std::io::ErrorKind::InvalidData))?;
             send.write_all(&encoded).await?;
         }
@@ -791,7 +836,7 @@ async fn handle_message(
             });
             let encoded = ctx
                 .codec
-                .encode_frame(&resp, ctx.max_frame_size)
+                .encode_frame(&resp, ctx.peer_max_frame_size)
                 .map_err(|_| crate::channel::TransportError::Io(std::io::ErrorKind::InvalidData))?;
             send.write_all(&encoded).await?;
 

@@ -242,10 +242,10 @@ impl AnsweringSink {
 }
 
 impl ProposalSink for AnsweringSink {
-    fn announce(&self, _proposal: &LinkProposalDto) -> Result<(), String> {
+    fn announce(&self, proposal: &LinkProposalDto) -> Result<(), String> {
         if let Some(decision) = self.decision.lock().expect("not poisoned").take() {
             self.invites
-                .answer(decision)
+                .answer(&proposal.link_id, decision)
                 .expect("the parked decision is answerable exactly once");
         }
         Ok(())

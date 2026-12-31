@@ -11,8 +11,8 @@ use tradr_app::peer_trust::OwnAttestation;
 use tradr_core::{
     Ack, BrowseCodec, BrowseMessage, Candidate, Capabilities, Clock, ContentHash, Delete,
     DomainTag, KeyBinding, KeyStore, ListDir, Mkdir, PeerExpectation, ReadFile, RecvStream,
-    RefusalReason, Refused, RelPath, Rename, RootId, SecureChannel, SendStream, ShareId, Transport,
-    TransportId, TrustTier, UnixTime, VersionRange, WriteFile, WriteMode,
+    RefusalReason, Refused, RelPath, Rename, RootId, SecureChannel, SendStream, ShareId, Stat,
+    Transport, TransportId, TrustTier, UnixTime, VersionRange, WriteFile, WriteMode,
 };
 use tradr_identity::{OsRng, SoftwareKeyStore, SystemClock};
 use tradr_integrity::BaoVerifier;
@@ -43,6 +43,7 @@ struct TestContext {
     codec: ProtoBrowseCodec,
     share_id: ShareId,
     max_frame_size: u32,
+    access: Arc<BrowseAccess>,
     _control_send: Box<dyn SendStream>,
     _control_recv: Box<dyn RecvStream>,
     server_task: tokio::task::JoinHandle<Option<Vec<RelPath>>>,
@@ -79,7 +80,8 @@ async fn setup_harness() -> TestContext {
     let rx_vfs_clone = server_vfs.clone();
 
     let access = Arc::new(BrowseAccess::new());
-    access.record(client_id.device_id(), true);
+    access.record(access.epoch(), client_id.device_id(), true);
+    let access_to_revoke = access.clone();
 
     let server_task = tokio::spawn(async move {
         let channel = incoming.accept().await.expect("accept channel");
@@ -167,6 +169,7 @@ async fn setup_harness() -> TestContext {
         codec,
         share_id,
         max_frame_size: negotiated_frame_bound,
+        access: access_to_revoke,
         _control_send: control_send,
         _control_recv: control_recv,
         server_task,
@@ -1033,4 +1036,204 @@ async fn a_peer_upload_is_reported_as_placed_under_its_final_name() {
         .expect("server task joins")
         .expect("the channel is served without failure");
     assert_eq!(placed, vec![RelPath::new("doc (2).txt").expect("relpath")]);
+}
+
+// Sends requests down one stream, returning why the last was refused, or `None` if none was.
+async fn first_refusal(ctx: &TestContext, requests: &[BrowseMessage]) -> Option<RefusalReason> {
+    let (mut send, mut recv) = ctx.channel.open_bi().await.expect("open browse");
+    for request in requests {
+        let frame = ctx
+            .codec
+            .encode_frame(request, ctx.max_frame_size)
+            .expect("encode");
+        send.write_all(&frame).await.expect("send");
+        let mut len = [0u8; 4];
+        read_exact(recv.as_mut(), &mut len).await.expect("length");
+        let mut raw = len.to_vec();
+        raw.resize(4 + u32::from_be_bytes(len) as usize, 0);
+        read_exact(recv.as_mut(), &mut raw[4..])
+            .await
+            .expect("body");
+        if let Ok(Some((BrowseMessage::Refused(refused), _))) =
+            ctx.codec.decode_frame(&raw, ctx.max_frame_size)
+        {
+            return Some(refused.reason);
+        }
+    }
+    None
+}
+
+fn path(s: &str) -> RelPath {
+    RelPath::new(s).expect("relpath")
+}
+
+fn mkdir(ctx: &TestContext, at: &str) -> BrowseMessage {
+    BrowseMessage::Mkdir(Mkdir {
+        share_id: ctx.share_id,
+        path: path(at),
+        parents: true,
+    })
+}
+
+fn rename(ctx: &TestContext, from: &str, to: &str) -> BrowseMessage {
+    BrowseMessage::Rename(Rename {
+        share_id: ctx.share_id,
+        from: path(from),
+        to: path(to),
+    })
+}
+
+fn delete(ctx: &TestContext, at: &str) -> BrowseMessage {
+    BrowseMessage::Delete(Delete {
+        share_id: ctx.share_id,
+        path: path(at),
+        recursive: true,
+    })
+}
+
+#[tokio::test]
+async fn a_peer_cannot_reach_a_transfer_in_progress() {
+    let held = ".tradr-partial/017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
+    let file = format!("{held}/item");
+    let mixed_case = file.to_uppercase();
+    for case in 0..9 {
+        let ctx = setup_harness().await;
+        std::fs::create_dir_all(ctx.server_dir.path().join(held)).expect("create");
+        std::fs::write(ctx.server_dir.path().join(&file), b"half").expect("write");
+        let share_id = ctx.share_id;
+        let request = match case {
+            0 => BrowseMessage::ListDir(ListDir {
+                share_id,
+                path: path(held),
+                cursor: String::new(),
+                limit: 0,
+                with_hash: false,
+            }),
+            1 => BrowseMessage::Stat(Stat {
+                share_id,
+                path: path(&file),
+            }),
+            2 | 3 => BrowseMessage::ReadFile(ReadFile {
+                share_id,
+                path: path(if case == 2 { &file } else { &mixed_case }),
+                offset: 0,
+                length: 0,
+            }),
+            4 => BrowseMessage::WriteFile(WriteFile {
+                share_id,
+                path: path(".tradr-partial/hidden/file"),
+                size: 0,
+                content_hash: ContentHash::from_bytes([0u8; 32]),
+                mode: WriteMode::CreateNew,
+            }),
+            5 => mkdir(&ctx, ".tradr-partial/hidden"),
+            6 => delete(&ctx, held),
+            7 => rename(&ctx, &file, "taken"),
+            _ => rename(&ctx, "ours", &file),
+        };
+        assert_eq!(
+            first_refusal(&ctx, std::slice::from_ref(&request)).await,
+            Some(RefusalReason::NotAllowed),
+            "{request:?}"
+        );
+        let kept = std::fs::read(ctx.server_dir.path().join(&file)).expect("still there");
+        assert_eq!(kept, b"half", "{request:?}");
+    }
+}
+
+#[tokio::test]
+async fn access_taken_away_ends_a_stream_that_is_already_open() {
+    let ctx = setup_harness().await;
+    let (mut send, mut recv) = ctx.channel.open_bi().await.expect("open browse");
+    let before = ctx
+        .codec
+        .encode_frame(&mkdir(&ctx, "before"), ctx.max_frame_size)
+        .expect("encode");
+    send.write_all(&before).await.expect("send");
+    read_ack(recv.as_mut(), &ctx.codec, ctx.max_frame_size)
+        .await
+        .expect("allowed so far");
+
+    ctx.access.revoke_all();
+    let after = ctx
+        .codec
+        .encode_frame(&mkdir(&ctx, "after"), ctx.max_frame_size)
+        .expect("encode");
+    send.write_all(&after).await.expect("send");
+    let refused = read_refused(recv.as_mut(), &ctx.codec, ctx.max_frame_size)
+        .await
+        .expect("refused");
+    assert_eq!(refused.reason, RefusalReason::NoAccess);
+    assert!(ctx.server_dir.path().join("before").exists());
+    assert!(!ctx.server_dir.path().join("after").exists());
+}
+
+// `.docker/config.json` is denied as a pair, so moving `.docker` away would undress the file.
+#[tokio::test]
+async fn a_directory_that_hides_a_denied_file_cannot_be_renamed() {
+    for holder in [".docker", ".config", "work/.docker", ".Docker"] {
+        let ctx = setup_harness().await;
+        std::fs::create_dir_all(ctx.server_dir.path().join(holder)).expect("create");
+        assert_eq!(
+            first_refusal(&ctx, &[rename(&ctx, holder, "plain")]).await,
+            Some(RefusalReason::NotAllowed),
+            "{holder}"
+        );
+        assert!(ctx.server_dir.path().join(holder).exists());
+    }
+    let ctx = setup_harness().await;
+    std::fs::create_dir_all(ctx.server_dir.path().join("work/.docker")).expect("create");
+    let moved = rename(&ctx, "work", "play");
+    assert_eq!(first_refusal(&ctx, &[moved]).await, None);
+}
+
+#[tokio::test]
+async fn a_tree_as_deep_as_a_path_allows_is_deleted_and_a_deeper_one_is_refused() {
+    let ctx = setup_harness().await;
+    let deepest = vec!["a"; 2048].join("/");
+    let requests = [mkdir(&ctx, &deepest), delete(&ctx, "a")];
+    assert_eq!(first_refusal(&ctx, &requests).await, None);
+    assert!(!ctx.server_dir.path().join("a").exists());
+
+    let ctx = setup_harness().await;
+    let deeper = vec!["a"; 2049].join("/");
+    assert_eq!(
+        first_refusal(&ctx, &[mkdir(&ctx, &deeper)]).await,
+        Some(RefusalReason::NotAllowed)
+    );
+}
+
+#[tokio::test]
+async fn a_listing_longer_than_the_documented_page_is_cut_to_it() {
+    let ctx = setup_harness().await;
+    for i in 0..2001 {
+        std::fs::write(ctx.server_dir.path().join(format!("{i:04}")), b"").expect("write");
+    }
+    let (mut send, mut recv) = ctx.channel.open_bi().await.expect("open browse");
+    let request = BrowseMessage::ListDir(ListDir {
+        share_id: ctx.share_id,
+        path: RelPath::root(),
+        cursor: String::new(),
+        limit: u32::MAX,
+        with_hash: false,
+    });
+    let frame = ctx
+        .codec
+        .encode_frame(&request, ctx.max_frame_size)
+        .expect("encode");
+    send.write_all(&frame).await.expect("send");
+    let mut len = [0u8; 4];
+    read_exact(recv.as_mut(), &mut len).await.expect("length");
+    let mut raw = len.to_vec();
+    raw.resize(4 + u32::from_be_bytes(len) as usize, 0);
+    read_exact(recv.as_mut(), &mut raw[4..])
+        .await
+        .expect("body");
+    match ctx.codec.decode_frame(&raw, ctx.max_frame_size) {
+        Ok(Some((BrowseMessage::DirListing(listing), _))) => {
+            assert_eq!(listing.entries.len(), 2000);
+            assert_eq!(listing.next_cursor, listing.entries[1999].name);
+        }
+        other => panic!("expected a listing, got {other:?}"),
+    }
 }

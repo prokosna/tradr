@@ -242,6 +242,7 @@ pub fn init_lifecycle<R: Runtime>(
     // OAuth client ids still accepts channels, it just cannot yet promote
     // any of them past the handshake.
     let browse_access = Arc::new(BrowseAccess::new());
+    app.manage(Arc::clone(&browse_access));
 
     let peer_trust = peer_trust_state.peer_trust();
     let sign_in_for_verify = sign_in_state.clone();

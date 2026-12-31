@@ -1083,3 +1083,22 @@ fn removing_every_link_when_a_secret_cannot_be_discarded_keeps_every_record() {
     let reloaded = LinkRegistry::load(&path).expect("the file still loads");
     assert_eq!(reloaded.linked_accounts(), vec![account("bob-subject")]);
 }
+
+#[cfg(unix)]
+#[test]
+fn the_file_is_readable_by_its_owner_alone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = scratch_path();
+    let vault = Vault::default();
+    let mut registry = LinkRegistry::load(&path).expect("a missing file loads");
+    registry
+        .add(a_link(&secret(0x01), "bob-subject"), &secret(0x01), &vault)
+        .expect("a first link is accepted");
+
+    let mode = std::fs::metadata(&path)
+        .expect("the file was written")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}

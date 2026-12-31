@@ -69,6 +69,16 @@ fn fold(component: &str) -> String {
         .collect()
 }
 
+const PARTIAL_ROOT: &str = ".tradr-partial";
+
+// Windows ignores spaces before the first dot, so `CON .txt` is the console too.
+pub(crate) fn is_windows_reserved(stem: &str) -> bool {
+    let stem = stem.trim_end_matches(' ');
+    WINDOWS_RESERVED
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(stem))
+}
+
 fn part_matches(part: &PatternPart, folded: &str) -> bool {
     match part {
         PatternPart::Exact(pattern) => folded == *pattern,
@@ -115,6 +125,35 @@ pub fn is_denied_for_write(components: &[&str]) -> bool {
     } else {
         is_denied(components)
     }
+}
+
+/// Whether `at` is the staging area or inside it, which only this device's own transfers may touch.
+pub fn is_staging_area(at: &RelPath) -> bool {
+    at.components()
+        .next()
+        .is_some_and(|first| fold(first) == PARTIAL_ROOT)
+}
+
+/// Validates a rename: both names against the deny list, and that `from` does not hold a denied
+/// entry only by its own name, as `.docker` does for `config.json`.
+pub fn check_deny_list_rename(from: &RelPath, to: &RelPath) -> Result<(), VfsError> {
+    check_deny_list_write(from)?;
+    check_deny_list(to)?;
+    let folded: Vec<String> = from.components().map(fold).collect();
+    let gives_away = DENY_PATTERNS.iter().any(|pattern| {
+        (1..pattern.len()).any(|held| {
+            folded.len() >= held
+                && pattern
+                    .iter()
+                    .zip(&folded[folded.len() - held..])
+                    .take(held)
+                    .all(|(part, comp)| part_matches(part, comp))
+        })
+    });
+    if gives_away {
+        return Err(VfsError::DenyListed);
+    }
+    Ok(())
 }
 
 /// Validates that a path is not blocked by the default deny list.
@@ -241,10 +280,7 @@ pub fn sanitize_destination_path(raw_path: &str) -> Result<RelPath, Sanitization
             None => (&replaced[..], ""),
         };
 
-        if WINDOWS_RESERVED
-            .iter()
-            .any(|&reserved| reserved.eq_ignore_ascii_case(stem))
-        {
+        if is_windows_reserved(stem) {
             sanitized_components.push(format!("{stem}_{ext}"));
         } else {
             sanitized_components.push(replaced);
@@ -261,7 +297,7 @@ pub fn sanitize_destination_path(raw_path: &str) -> Result<RelPath, Sanitization
 
 /// Returns the relative path for the staging root of partial transfers.
 pub fn partial_root_rel_path() -> RelPath {
-    RelPath::new(".tradr-partial").expect("partial root path must be a valid RelPath")
+    RelPath::new(PARTIAL_ROOT).expect("partial root path must be a valid RelPath")
 }
 
 /// Returns the relative path for a transfer's partial directory.

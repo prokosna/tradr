@@ -13,7 +13,8 @@ use tradr_core::{
 };
 
 use crate::sanitization::{
-    check_deny_list, check_deny_list_write, is_denied_for_write, partial_root_rel_path,
+    check_deny_list, check_deny_list_rename, check_deny_list_write, is_denied_for_write,
+    is_windows_reserved, partial_root_rel_path,
 };
 
 #[derive(Debug, Clone)]
@@ -48,9 +49,11 @@ fn check_stat_kind(meta: &std::fs::Metadata) -> Result<EntryKind, VfsError> {
 // Opens a reparse point itself instead of what it points to, so the handle shows its true kind.
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
-// `name:stream` opens an NTFS stream, and `name::$DATA` is a second spelling of `name`.
+// `name:stream` opens an NTFS stream, and `name::$DATA` is a second spelling of `name`. The
+// rest are names a verbatim path can create but no ordinary program can then open or delete.
 fn check_component(component: &str) -> Result<(), VfsError> {
-    if component.contains(':') {
+    let stem = component.split('.').next().unwrap_or(component);
+    if component.contains(':') || component.ends_with(['.', ' ']) || is_windows_reserved(stem) {
         return Err(VfsError::DenyListed);
     }
     Ok(())
@@ -265,8 +268,7 @@ fn rename_internal(
     if root.read_only {
         return Err(VfsError::ReadOnly);
     }
-    check_deny_list_write(from)?;
-    check_deny_list(to)?;
+    check_deny_list_rename(from, to)?;
     if from.as_str().is_empty() || to.as_str().is_empty() {
         return Err(VfsError::WrongKind);
     }

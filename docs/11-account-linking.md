@@ -40,9 +40,10 @@ Format: `0x01` version byte, then a protobuf body, base64url without padding. Th
 - **Window**: an open invite authorises exactly one inbound link stream. Only codes 0c-0e are allowed on it; nothing else is reachable. Step 6 cannot be expressed there ([05](05-security.md)).
   - A reply naming any other `invite_id` is refused without verification and **does not close the window**, so strangers cannot cancel it.
   - The window closes on the first approve or decline, or at expiry.
-  - Showing a new invite is refused while a decision is pending; otherwise it replaces the old one.
-- **One deadline**: `expires_at` also bounds the wait on a person. The inviter declines with `InviteExpired` when it passes. The replier waits until `expires_at` plus the clock-skew allowance, so the inviter's deadline always comes first.
-- On Bob's side, expiry is advisory and is shown, not enforced (Alice enforces it). Bob replies with exactly the blob he previewed.
+  - Showing a new invite is refused from the moment a reply takes the window until its exchange ends, verification included; otherwise it replaces the old one.
+  - The person's answer names the `link_id` they were shown. One for any other proposal changes nothing.
+- **One deadline**: `expires_at` also bounds the wait on a person. The inviter declines with `InviteExpired` when it passes. The replier waits until `expires_at` plus the clock-skew allowance, so the inviter's deadline always comes first, and never longer than an honest invite lasts.
+- Bob refuses an invite past `expires_at` plus the skew allowance before sending anything; Alice enforces it without one. Bob replies with exactly the blob he previewed.
 - Decline reasons: user declined, invite expired, verification failed. A failed store declines with no reason.
 - **The inviter stores before approving**, then `finish()`es and waits for Bob to close (see [04](04-protocol.md#link-stream)). A lost approve leaves a half link; the fix is to remove it and link again.
 

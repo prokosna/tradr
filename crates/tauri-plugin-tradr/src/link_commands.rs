@@ -22,6 +22,7 @@ use crate::link_registry::LinkRegistryState;
 use crate::own_name::OwnDisplayName;
 use crate::peer_trust::PeerTrustState;
 use tradr_app::attestation::FUTURE_SKEW_LIMIT_SECS;
+use tradr_app::browse_access::BrowseAccess;
 use tradr_app::link_exchange::{
     LinkAttestationRequest, LinkDecision, LinkExchangeError, LinkOutcome, ReplierParams,
     send_link_reply,
@@ -326,19 +327,25 @@ pub async fn reply_to_link_invite(
     })
 }
 
-/// Answers the pending link proposal with an approval.
+/// Approves the pending proposal carrying `link_id`, the one on screen.
 #[tauri::command]
-pub fn approve_link(invites: State<'_, Arc<LinkInviteState>>) -> Result<(), String> {
+pub fn approve_link(
+    link_id: String,
+    invites: State<'_, Arc<LinkInviteState>>,
+) -> Result<(), String> {
     invites
-        .answer(LinkDecision::Approve)
+        .answer(&link_id, LinkDecision::Approve)
         .map_err(|e| e.to_string())
 }
 
-/// Answers the pending link proposal with a decline.
+/// Declines the pending proposal carrying `link_id`.
 #[tauri::command]
-pub fn decline_link(invites: State<'_, Arc<LinkInviteState>>) -> Result<(), String> {
+pub fn decline_link(
+    link_id: String,
+    invites: State<'_, Arc<LinkInviteState>>,
+) -> Result<(), String> {
     invites
-        .answer(LinkDecision::Decline)
+        .answer(&link_id, LinkDecision::Decline)
         .map_err(|e| e.to_string())
 }
 
@@ -399,6 +406,7 @@ pub fn remove_link(
     link_id: String,
     link_registry: State<'_, LinkRegistryState>,
     identity_state: State<'_, IdentityState>,
+    access: State<'_, Arc<BrowseAccess>>,
 ) -> Result<(), String> {
     let id = link_id
         .parse::<LinkId>()
@@ -409,7 +417,9 @@ pub fn remove_link(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(&id, secrets.as_ref())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    access.revoke_all();
+    Ok(())
 }
 
 /// Sets whether the Link carrying `link_id` is granted full access
@@ -419,6 +429,7 @@ pub fn set_link_full_access(
     link_id: String,
     allowed: bool,
     link_registry: State<'_, LinkRegistryState>,
+    access: State<'_, Arc<BrowseAccess>>,
 ) -> Result<(), String> {
     let id = link_id
         .parse::<LinkId>()
@@ -428,7 +439,9 @@ pub fn set_link_full_access(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .set_full_access(&id, allowed)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    access.revoke_all();
+    Ok(())
 }
 
 #[cfg(test)]

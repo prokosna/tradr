@@ -76,7 +76,7 @@ async fn list_peer_directory_succeeds_over_quic_loopback() {
     let rx_vfs_clone = server_vfs.clone();
 
     let access = Arc::new(BrowseAccess::new());
-    access.record(client_id.device_id(), true);
+    access.record(access.epoch(), client_id.device_id(), true);
 
     let server_handle = tokio::spawn(async move {
         let channel = incoming.accept().await.expect("accept channel");
@@ -199,7 +199,7 @@ async fn list_peer_nested_directory_succeeds() {
     let rx_vfs_clone = server_vfs.clone();
 
     let access = Arc::new(BrowseAccess::new());
-    access.record(client_id.device_id(), true);
+    access.record(access.epoch(), client_id.device_id(), true);
 
     let server_handle = tokio::spawn(async move {
         let channel = incoming.accept().await.expect("accept channel");
@@ -321,7 +321,7 @@ async fn download<V: Vfs + 'static>(
     let rx_vfs_clone = server_vfs.clone();
 
     let access = Arc::new(BrowseAccess::new());
-    access.record(client_id.device_id(), true);
+    access.record(access.epoch(), client_id.device_id(), true);
 
     let server_handle = tokio::spawn(async move {
         let channel = incoming.accept().await.expect("accept channel");

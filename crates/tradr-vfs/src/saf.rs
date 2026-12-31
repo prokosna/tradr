@@ -7,7 +7,9 @@ use tradr_core::{
     WriteAt,
 };
 
-use crate::sanitization::{check_deny_list, check_deny_list_write, is_denied};
+use crate::sanitization::{
+    check_deny_list, check_deny_list_rename, check_deny_list_write, is_denied,
+};
 use crate::{NativeReadHandle, NativeWriteHandle};
 
 /// A node reported by the SAF bridge.
@@ -183,8 +185,7 @@ impl SafVfs {
             if root_entry.read_only {
                 return Err(VfsError::ReadOnly);
             }
-            check_deny_list_write(&from)?;
-            check_deny_list(&to)?;
+            check_deny_list_rename(&from, &to)?;
             if from.as_str().is_empty() || to.as_str().is_empty() {
                 return Err(VfsError::WrongKind);
             }

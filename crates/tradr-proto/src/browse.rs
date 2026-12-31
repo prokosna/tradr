@@ -116,7 +116,7 @@ fn file_entry_from_wire(msg: v1::FileEntry) -> Result<DirEntry, BrowseDomainErro
     let kind = match msg.kind {
         1 => EntryKind::File,
         2 => EntryKind::Directory,
-        _ => EntryKind::File, // Ignore symlink/unspecified
+        _ => return Err(BrowseDomainError::InvalidEntryKind),
     };
     Ok(DirEntry {
         name: msg.relative_path,

@@ -327,12 +327,12 @@ export function Linking() {
 	}, [inviteState]);
 
 	const handleApprove = useCallback(() => {
-		setProposalState((prev) =>
-			prev.status === "loaded"
-				? { status: "answering", proposal: prev.proposal }
-				: prev,
-		);
-		invoke("plugin:tradr|approve_link")
+		if (proposalState.status !== "loaded") {
+			return;
+		}
+		const { proposal } = proposalState;
+		setProposalState({ status: "answering", proposal });
+		invoke("plugin:tradr|approve_link", { linkId: proposal.link_id })
 			.then(() => {
 				setProposalState({ status: "idle" });
 				fetchLinks();
@@ -340,22 +340,22 @@ export function Linking() {
 			.catch((e) => {
 				setProposalState({ status: "error", message: String(e) });
 			});
-	}, [fetchLinks]);
+	}, [fetchLinks, proposalState]);
 
 	const handleDecline = useCallback(() => {
-		setProposalState((prev) =>
-			prev.status === "loaded"
-				? { status: "answering", proposal: prev.proposal }
-				: prev,
-		);
-		invoke("plugin:tradr|decline_link")
+		if (proposalState.status !== "loaded") {
+			return;
+		}
+		const { proposal } = proposalState;
+		setProposalState({ status: "answering", proposal });
+		invoke("plugin:tradr|decline_link", { linkId: proposal.link_id })
 			.then(() => {
 				setProposalState({ status: "idle" });
 			})
 			.catch((e) => {
 				setProposalState({ status: "error", message: String(e) });
 			});
-	}, []);
+	}, [proposalState]);
 
 	const handleRemove = useCallback(
 		(linkId: string) => {

@@ -496,13 +496,15 @@ where
                 consecutive_ignorable = 0;
                 let req =
                     decode_chunk_request_frame(&frame).map_err(TransferSessionError::Proto)?;
-                let from = req.from_chunk().value();
-                let count = req.count() as u64;
+                // A peer names both numbers, and every index past the end costs a turn of the loop.
+                let chunks = total_bytes.div_ceil(REFERENCE_CHUNK_SIZE_BYTES);
+                let from = req.from_chunk().value().min(chunks);
+                let end = from.saturating_add(req.count() as u64).min(chunks);
                 send_chunk_pieces(
                     &session,
                     read_handle.as_mut(),
                     &mut chunk_buf,
-                    from..(from + count),
+                    from..end,
                     streams.data_send,
                     &mut on_progress,
                 )
@@ -856,6 +858,64 @@ mod tests {
         }
         // Distinguishes prefix refusal from decoder-side refusal after payload read.
         assert_eq!(stream.read_count(), 1);
+    }
+
+    struct Sink;
+
+    impl SendStream for Sink {
+        fn write_all<'a>(&'a mut self, _: &'a [u8]) -> BoxFuture<'a, Result<(), TransportError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn finish<'a>(&'a mut self) -> BoxFuture<'a, Result<(), TransportError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    // The far end counts in u64 and u32, and a file has as many chunks as it has.
+    #[tokio::test]
+    async fn chunks_requested_past_the_end_cost_the_sender_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("doc.txt"), b"good").expect("write");
+        let vfs = tradr_vfs::NativeVfs::new();
+        let root = RootId::new(1);
+        vfs.register_root(root, dir.path().to_path_buf(), true)
+            .expect("register root");
+        let rel_path = RelPath::new("doc.txt").expect("path");
+        let spool = tempfile::tempfile().expect("spool");
+        let item = prepare_item(&vfs, root, &rel_path, spool)
+            .await
+            .expect("prepare");
+        let transfer_id = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f"
+            .parse()
+            .expect("transfer id");
+        let item_id = ItemId::new("item").expect("item id");
+
+        let mut requests = Vec::new();
+        for (from, count) in [(u64::MAX, 1), (1, u32::MAX), (0, u32::MAX)] {
+            let request = ChunkRequest::new(transfer_id, item_id, ChunkIndex::new(from), count);
+            requests.extend(encode_chunk_request_frame(&request, 1024).expect("encode"));
+        }
+        let mut served = 0;
+        let request = SendRequest {
+            root,
+            rel_path: &rel_path,
+            item: &item,
+            transfer_id,
+            item_id,
+            max_frame_size: 1024,
+        };
+        let mut streams = SessionStreams {
+            control_send: &mut Sink,
+            control_recv: &mut CountingRecvStream::new(Vec::new()),
+            data_send: &mut Sink,
+            data_recv: &mut CountingRecvStream::new(requests),
+        };
+        let ended = send_file_with_progress(&vfs, &request, &mut streams, |_, _| served += 1).await;
+        assert!(matches!(ended, Err(TransferSessionError::StreamClosed)));
+        assert_eq!(
+            served, 1,
+            "only the last request reaches the file's one chunk"
+        );
     }
 
     struct Dead;

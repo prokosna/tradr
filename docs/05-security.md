@@ -38,7 +38,7 @@ id_token = { iss, aud, sub, nonce, iat, exp }  signed by Google
 - **A refresh token cannot renew an Attestation** (measured 2026-11-27): the ID token from a `refresh_token` grant carries no `nonce` and keeps the original `iat`.
 - **Automatic renewal** (GUI only): once the kept token is ≥ 14 days old, checked at start and every 6 h, the app re-runs authorization with the same nonce and no UI. On desktop it opens the browser with `prompt=none` and `login_hint=<sub>` (60 s cap, no stdin). On Android it uses Credential Manager with the saved-credential option only. The result goes through the same verification as a sign-in, **and is adopted only if it names the same account**. Any failure keeps the current token; the normal sign-in appears after day 21. Unmeasured on devices.
 - **Account choice**: a sign-in the user starts always shows the account chooser (desktop `prompt=select_account`; Android `GetSignInWithGoogleOption`), so a wrong account can be replaced. Renewal never does.
-- **Switching accounts**: a sign-in that names a different account than the live one, or than the `account` record beside the kept token, asks first. Confirming removes the Brokr connection, every Link and its Link Secret, and every Known Device, then adopts the new account; any failure adopts nothing. Cancelling changes nothing.
+- **Switching accounts**: a sign-in that names a different account than the live one, or than the `account` record beside the kept token, asks first. Confirming removes the Brokr connection, every Link and its Link Secret, and every Known Device, then adopts the new account; any failure adopts nothing. An `account` record that exists but cannot be read asks too, because it may be anyone's. Cancelling changes nothing.
 - Revocation: revoke the app in Google settings. The device can no longer renew, and peers reject it after 30 days. There is no faster global mechanism at Tier 0.
 
 ### OAuth client configuration
@@ -93,7 +93,7 @@ Defended: forged tokens, tokens minted with our public client ID (wrong `sub`), 
 
 | Tag | Use |
 |---|---|
-| `tradr-keybind-v1` | agreement key binding |
+| `tradr-keybind-v1` | agreement key binding. `KeyBinding.not_after` is **outside** the signature: a hint for a stale peer, never a control. Freshness comes from the `tradr-hello-v1` signature |
 | `tradr-hello-v1` | handshake possession proof |
 | `tradr-brokr-v1` | Brokr challenge |
 | `tradr-revoke-v1` | revocation record |
@@ -107,7 +107,7 @@ The last two do not prepend anything. Instead they **require** the message to st
 
 | Transport | Channel |
 |---|---|
-| QUIC paths | TLS 1.3 (`TLS_AES_128_GCM_SHA256`, rustls), mutual, self-signed |
+| QUIC paths | TLS 1.3 (rustls, its default suites), mutual, self-signed |
 | `relay` | not built; would need an end-to-end channel (Noise was removed with BLE, ADR-0028) |
 
 **QUIC certificate**: the SPKI is the identity key. Subject, issuer and serial are constants; validity never expires; there are no extensions. Identity lives only in the SPKI.

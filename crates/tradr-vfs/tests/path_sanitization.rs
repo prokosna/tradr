@@ -103,6 +103,7 @@ fn allows_legitimate_directional_marks() {
 fn sanitizes_windows_reserved_names() {
     let reserved = [
         ("CON", "CON_"),
+        ("NUL .txt", "NUL _.txt"),
         ("con.txt", "con_.txt"),
         ("aux", "aux_"),
         ("NUL.tar.gz", "NUL_.tar.gz"),

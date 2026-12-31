@@ -436,3 +436,39 @@ fn an_endpoint_carrying_a_control_character_is_refused() {
 
     assert!(matches!(refused, Err(StaticPeerError::InvalidEndpoint(_))));
 }
+
+// A pin is written to the first entry an id finds, so a second one under the
+// same id would be dialled unpinned for ever.
+#[test]
+fn two_entries_sharing_an_id_are_refused_with_the_file() {
+    let path = scratch_path();
+    let entry = format!(
+        "{{\"id\":\"{}\",\"label\":null,\"endpoints\":[\"192.168.10.5:21820\"],\"expect_device_id\":null}}",
+        "a".repeat(32)
+    );
+    std::fs::write(&path, format!("{{\"entries\":[{entry},{entry}]}}"))
+        .expect("the scratch path is writable");
+
+    assert!(matches!(
+        StaticPeerRegistry::load(&path),
+        Err(StaticPeerError::Malformed(_))
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_file_is_readable_by_its_owner_alone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = scratch_path();
+    let (mut registry, _source) = StaticPeerRegistry::load(&path).expect("a missing file is empty");
+    registry
+        .add(None, &["192.168.10.5:21820".to_string()], &FixedRng(7))
+        .expect("a valid entry");
+
+    let mode = std::fs::metadata(&path)
+        .expect("the file was written")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}

@@ -337,6 +337,8 @@ where
     let entries = dir_listing
         .entries
         .into_iter()
+        // Any other name could not be asked for, and might not read as what it is.
+        .filter(|entry| RelPath::new(&entry.name).is_ok_and(|name| name.components().count() == 1))
         .map(|entry| FileEntryDto {
             name: entry.name,
             kind: match entry.kind {

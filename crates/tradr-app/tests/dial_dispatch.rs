@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use tradr_app::peers::{ResolvedPeer, connect_and_pin, resolve_peer};
+use tradr_app::peers::{ResolvedPeer, connect_to_peer, resolve_peer};
 use tradr_core::{
     BoxFuture, Candidate, DeviceId, DiscoveryEvent, Incoming, ObservationId, ObservationKey,
     PeerExpectation, PeerList, PeerObservation, SecureChannel, SourceId, Transport, TransportError,
@@ -216,9 +216,7 @@ fn an_unrecognised_transport_is_dialled_when_it_is_the_only_option() {
 // The dispatch itself: the candidate reaches the transport that produced
 // it and no other transport is asked.
 #[tokio::test]
-async fn connect_and_pin_dials_the_transport_the_candidate_names() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let registry = tokio::sync::Mutex::new(empty_registry(&dir));
+async fn connect_to_peer_dials_the_transport_the_candidate_names() {
     let (transports, dials) = set_of(&[DIRECT_QUIC, RELAY]);
     let resolved = ResolvedPeer {
         candidate: relay_candidate(),
@@ -227,7 +225,7 @@ async fn connect_and_pin_dials_the_transport_the_candidate_names() {
     };
 
     // `expect_err` needs `T: Debug` and `dyn SecureChannel` has none.
-    let err = match connect_and_pin(&transports, &registry, resolved).await {
+    let err = match connect_to_peer(&transports, resolved).await {
         Ok(_) => panic!("the stub transport refuses every dial"),
         Err(e) => e,
     };
@@ -243,9 +241,7 @@ async fn connect_and_pin_dials_the_transport_the_candidate_names() {
 // A candidate whose transport the set does not hold is refused before a
 // dial, not handed to whichever transport happens to be first.
 #[tokio::test]
-async fn connect_and_pin_refuses_a_candidate_no_transport_can_dial() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let registry = tokio::sync::Mutex::new(empty_registry(&dir));
+async fn connect_to_peer_refuses_a_candidate_no_transport_can_dial() {
     let (transports, dials) = set_of(&[DIRECT_QUIC]);
     let resolved = ResolvedPeer {
         candidate: relay_candidate(),
@@ -253,7 +249,7 @@ async fn connect_and_pin_refuses_a_candidate_no_transport_can_dial() {
         pin_target: None,
     };
 
-    let err = match connect_and_pin(&transports, &registry, resolved).await {
+    let err = match connect_to_peer(&transports, resolved).await {
         Ok(_) => panic!("no transport in the set can dial a relay candidate"),
         Err(e) => e,
     };
