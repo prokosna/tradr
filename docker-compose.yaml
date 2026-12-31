@@ -6,8 +6,10 @@ services:
       context: .
       dockerfile: apps/brokr/Dockerfile
     restart: unless-stopped
+    # Docker publishes past the host's firewall, and the Brokr speaks plain HTTP without a
+    # rate limit, so the address it listens on is always the operator's choice.
     ports:
-      - "8780:8780"
+      - "${BROKR_BIND_IP:?set BROKR_BIND_IP in .env to this host's tailnet or LAN address}:8780:8780"
     volumes:
       - tradr-brokr-data:/data
     environment:

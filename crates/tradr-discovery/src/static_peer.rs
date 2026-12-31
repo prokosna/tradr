@@ -345,7 +345,14 @@ impl StaticPeerRegistry {
 
         let mut entries = Vec::with_capacity(file.entries.len());
         for record in file.entries {
-            entries.push(StaticPeer::from_record(record)?);
+            let entry = StaticPeer::from_record(record)?;
+            if entries.iter().any(|held: &StaticPeer| held.id == entry.id) {
+                return Err(StaticPeerError::Malformed(format!(
+                    "two entries share the id {}",
+                    entry.id
+                )));
+            }
+            entries.push(entry);
         }
 
         let (events, receiver) = flume::unbounded();

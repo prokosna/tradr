@@ -20,6 +20,10 @@ impl UploadPaths for PartialUploadPaths {
         Ok((dir, file))
     }
 
+    fn is_staging(&self, path: &RelPath) -> bool {
+        tradr_vfs::is_staging_area(path)
+    }
+
     fn free_name<'a>(
         &'a self,
         vfs: &'a dyn Vfs,

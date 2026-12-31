@@ -11,8 +11,10 @@ use tradr_app::account_switch::{
     PendingSwitch, keep_account_of_record, load_account_of_record, needs_confirmation,
     previous_account,
 };
+use tradr_app::browse_access::BrowseAccess;
 use tradr_app::kept_sign_in::{keep_token, load_kept_token, renewal_due};
 use tradr_app::known_store::KnownDevicesStore;
+use tradr_app::link_invite::LinkInviteState;
 use tradr_app::paths::{account_path, attestation_path};
 use tradr_app::peer_trust::PeerTrust;
 use tradr_app::sign_in::{
@@ -80,23 +82,10 @@ fn keep_account(dir: &std::path::Path, account: &AccountId) {
     }
 }
 
-// An unreadable record is reported and read as none: refusing every sign-in
-// over a damaged file would lock the user out.
-fn recorded_account<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<AccountId> {
-    let dir = match crate::paths::app_data_dir(app) {
-        Ok(dir) => dir,
-        Err(e) => {
-            eprintln!("sign_in: account record not read: {e}");
-            return None;
-        }
-    };
-    match load_account_of_record(&account_path(&dir)) {
-        Ok(recorded) => recorded,
-        Err(e) => {
-            eprintln!("sign_in: account record not used: {e}");
-            None
-        }
-    }
+fn recorded_account<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<Option<AccountId>, String> {
+    load_account_of_record(&account_path(&crate::paths::app_data_dir(app)?))
 }
 
 /// Returns the most recently completed sign-in, so the screen can show it
@@ -158,7 +147,7 @@ pub async fn sign_in<R: tauri::Runtime>(
     .await?;
 
     let previous = previous_account(&sign_in_state, recorded_account(&app));
-    if needs_confirmation(previous.as_ref(), &verified.account()) {
+    if needs_confirmation(&previous, &verified.account()) {
         let links = app
             .state::<LinkRegistryState>()
             .registry()?
@@ -181,6 +170,7 @@ pub async fn sign_in<R: tauri::Runtime>(
 
 /// Confirms the waiting account switch: removes what the previous account
 /// set up, then adopts the new sign-in. Any failure adopts nothing.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn confirm_account_switch<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -190,6 +180,8 @@ pub async fn confirm_account_switch<R: tauri::Runtime>(
     link_registry: State<'_, LinkRegistryState>,
     known_devices: State<'_, Arc<KnownDevicesStore>>,
     brokr: State<'_, Arc<BrokrState>>,
+    invites: State<'_, Arc<LinkInviteState>>,
+    access: State<'_, Arc<BrowseAccess>>,
 ) -> Result<SignInResult, String> {
     let _guard = sign_in_state
         .begin()
@@ -197,6 +189,9 @@ pub async fn confirm_account_switch<R: tauri::Runtime>(
     let verified = pending
         .take()
         .ok_or_else(|| "no account switch is waiting".to_string())?;
+
+    // An exchange under way would add the previous account's Link behind the removal below.
+    let _switch = invites.switch_accounts();
 
     brokr
         .clear()
@@ -215,6 +210,7 @@ pub async fn confirm_account_switch<R: tauri::Runtime>(
         .map_err(|e| format!("could not forget the known devices: {e}"))?;
 
     let outcome = adopt_and_keep(&app, &sign_in_state, verified);
+    access.revoke_all();
     Ok(SignInResult::SignedIn { outcome })
 }
 

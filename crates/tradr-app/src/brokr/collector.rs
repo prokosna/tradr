@@ -13,7 +13,7 @@ use crate::peer_trust::PeerTrust;
 use super::api::{BrokrApi, BrokrError, Session};
 use super::collect::{CollectContext, CollectReport, collect_once};
 use super::placed::PlacedDeliveries;
-use super::register::register;
+use super::register::{register, registration_scope};
 use super::settings::{clear_session, load_join_token, load_session, save_session};
 
 const PASS_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -22,8 +22,8 @@ fn local(e: impl std::fmt::Display) -> BrokrError {
     BrokrError::Local(e.to_string())
 }
 
-/// Answers the stored session, or registers with the stored join token and
-/// stores the session that answers.
+/// Answers the session stored for this account and these Links, or registers
+/// with the stored join token and stores the session that answers.
 pub async fn ensure_session(
     api: &dyn BrokrApi,
     secrets: &(dyn SecretStore + Sync),
@@ -32,7 +32,8 @@ pub async fn ensure_session(
     own_account: &AccountId,
     link_secrets: &[LinkSecret],
 ) -> Result<Session, BrokrError> {
-    if let Some(session) = load_session(secrets).map_err(local)? {
+    let scope = registration_scope(own_account, link_secrets);
+    if let Some(session) = load_session(secrets, &scope).map_err(local)? {
         return Ok(session);
     }
     let join_token = load_join_token(secrets)
@@ -47,7 +48,7 @@ pub async fn ensure_session(
         join_token.as_str(),
     )
     .await?;
-    save_session(secrets, &session).map_err(local)?;
+    save_session(secrets, &scope, &session).map_err(local)?;
     Ok(session)
 }
 
@@ -59,7 +60,8 @@ pub async fn run_pass<V: Vfs>(
     key_store: &dyn KeyStore,
     link_secrets: &[LinkSecret],
     ctx: &CollectContext<'_, V>,
-) -> Result<CollectReport, BrokrError> {
+    report: &mut CollectReport,
+) -> Result<(), BrokrError> {
     let session = ensure_session(
         api,
         secrets,
@@ -69,7 +71,7 @@ pub async fn run_pass<V: Vfs>(
         link_secrets,
     )
     .await?;
-    match collect_once(api, &session, ctx).await {
+    match collect_once(api, &session, ctx, report).await {
         Err(BrokrError::Unauthorized) => {
             clear_session(secrets).map_err(local)?;
             let session = ensure_session(
@@ -81,7 +83,7 @@ pub async fn run_pass<V: Vfs>(
                 link_secrets,
             )
             .await?;
-            collect_once(api, &session, ctx).await
+            collect_once(api, &session, ctx, report).await
         }
         outcome => outcome,
     }
@@ -143,6 +145,8 @@ pub struct CollectorStatus {
     pub last_pass: Option<UnixTime>,
     /// Deliveries the last pass placed.
     pub delivered: usize,
+    /// Deliveries that could not be verified and were dropped, since start.
+    pub refused: usize,
     /// A short message when the last pass failed.
     pub last_error: Option<String>,
 }
@@ -204,8 +208,9 @@ impl<V: Vfs + 'static> Collector<V> {
     /// Runs passes until `stop()`.
     pub async fn run(self) {
         loop {
-            let outcome = self.pass().await;
-            self.record(outcome);
+            let mut report = CollectReport::default();
+            let outcome = self.pass(&mut report).await;
+            self.record(report, outcome);
             tokio::select! {
                 biased;
                 () = self.shared.stop.notified() => return,
@@ -215,7 +220,7 @@ impl<V: Vfs + 'static> Collector<V> {
         }
     }
 
-    async fn pass(&self) -> Result<CollectReport, BrokrError> {
+    async fn pass(&self, report: &mut CollectReport) -> Result<(), BrokrError> {
         let parts = &self.parts;
         let own_account = (parts.own_account)()
             .ok_or_else(|| BrokrError::Local("sign in before collecting".to_string()))?;
@@ -240,20 +245,18 @@ impl<V: Vfs + 'static> Collector<V> {
             parts.key_store.as_ref(),
             &links.secrets,
             &ctx,
+            report,
         )
         .await
     }
 
-    fn record(&self, outcome: Result<CollectReport, BrokrError>) {
-        let (delivered, last_error) = match outcome {
-            Ok(report) => (report.delivered, None),
-            Err(e) => (0, Some(e.to_string())),
-        };
+    fn record(&self, report: CollectReport, outcome: Result<(), BrokrError>) {
         self.shared.status_tx.send_modify(|s| {
             s.pass_count += 1;
             s.last_pass = Some(self.parts.clock.now());
-            s.delivered = delivered;
-            s.last_error = last_error;
+            s.delivered = report.delivered;
+            s.refused += report.refused.len();
+            s.last_error = outcome.err().map(|e| e.to_string());
         });
     }
 }

@@ -1,5 +1,7 @@
 //! Shared file definitions for platform intent payloads (WI-M2-002, WI-M2-003, WI-M2-004).
 
+use std::sync::Mutex;
+
 use serde::{Deserialize, Serialize};
 
 /// A shared file entry received from the platform share sheet.
@@ -19,55 +21,43 @@ pub struct SharedFilePayload {
     pub adopted_id: Option<String>,
 }
 
-/// Platform action string sent when an incoming transfer is accepted from the notification.
-pub const ACTION_NOTIFICATION_ACCEPT: &str = "com.tradr.plugin.ACTION_NOTIFICATION_ACCEPT";
-
-/// Platform action string sent when an incoming transfer is declined from the notification.
-pub const ACTION_NOTIFICATION_DECLINE: &str = "com.tradr.plugin.ACTION_NOTIFICATION_DECLINE";
-
-/// What the platform pushes each time the app receives a share intent:
-/// its action, its declared MIME type, optional text payload, optional target device,
-/// optional transfer ID, and any attached files.
+/// What the platform pushes each time another app shares files into this one.
+///
+/// It names no destination: the person picks the device, so an app that forges
+/// a share can put files in front of them and never send any.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareIntent {
-    /// Intent action string.
-    pub action: String,
-    /// MIME type if provided.
-    pub mime_type: Option<String>,
-    /// Plain text payload if provided.
-    pub extra_text: Option<String>,
-    /// Target device identifier if the share was initiated toward a specific peer.
-    #[serde(default)]
-    pub target_device: Option<String>,
-    /// Transfer session identifier if the intent was triggered by a notification action.
-    #[serde(default)]
-    pub transfer_id: Option<String>,
-    /// List of shared files attached to the intent.
+    /// The files, opened or copied before the sharing app's grant ran out.
     #[serde(default)]
     pub files: Vec<SharedFilePayload>,
 }
 
-/// Discovered peer representation for publishing sharing shortcuts to the platform share sheet.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct PeerShortcut {
-    /// The peer's 16-byte Device ID, rendered as hex.
-    pub device_id: String,
-    /// The peer's advertised display name.
-    pub display_name: String,
-    /// The peer's platform, if known.
-    #[serde(default)]
-    pub platform: Option<String>,
+/// Shared files waiting for the front end, which asks for them once it is listening. A share
+/// can start the app, so it often arrives before there is anything to show it.
+#[derive(Default)]
+pub struct SharedFiles {
+    waiting: Mutex<Vec<SharedFilePayload>>,
 }
 
-/// Result payload from picking a share root directory on Android SAF.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct PickShareRootResponse {
-    /// The SAF `content://` URI string of the picked directory, or None if cancelled.
-    #[serde(default)]
-    pub uri: Option<String>,
+impl SharedFiles {
+    /// Adds the files of one share.
+    pub fn add(&self, files: Vec<SharedFilePayload>) {
+        self.waiting
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .extend(files);
+    }
+
+    /// Hands over everything waiting, once.
+    pub fn take(&self) -> Vec<SharedFilePayload> {
+        std::mem::take(
+            &mut *self
+                .waiting
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
+    }
 }
 
 /// Result payload from picking files to send via the platform document picker.

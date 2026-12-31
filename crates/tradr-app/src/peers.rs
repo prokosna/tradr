@@ -4,18 +4,20 @@
 //! (docs/03, "The pin"). It decides nothing about what crosses the
 //! channel afterwards.
 
+use std::future::Future;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use tradr_core::{
-    Candidate, DeviceId, DiscoveryEvent, DiscoverySource, ObservationKey, Peer, PeerExpectation,
-    PeerList, SecureChannel,
+    BoxFuture, Candidate, DeviceId, DiscoveryEvent, DiscoverySource, ObservationKey, Peer,
+    PeerExpectation, PeerList, SecureChannel, TrustTier,
 };
 use tradr_discovery::{
     MDNS_SOURCE_ID, MdnsSource, STATIC_PEER_SOURCE_ID, StaticPeerId, StaticPeerRegistry,
     StaticPeerSource,
 };
+use tradr_identity::hello::AttestationRequest;
 use tradr_transport::set::TransportSet;
 
 /// Discovered peer representation for the frontend.
@@ -99,11 +101,11 @@ pub async fn drain_peer_sources(
 /// channel authenticates.
 #[derive(Debug)]
 pub struct ResolvedPeer {
-    /// The candidate `connect_and_pin` dials.
+    /// The candidate `connect_to_peer` dials.
     pub candidate: Candidate,
     /// The `PeerExpectation` the dial authenticates against.
     pub expectation: PeerExpectation,
-    /// The Static Peer entry `connect_and_pin` writes back to once the
+    /// The Static Peer entry `pin_once_verified` writes back to once the
     /// channel authenticates, or `None` when there is nothing to pin --
     /// an already-identified peer, or an entry the registry already pins.
     pub pin_target: Option<StaticPeerId>,
@@ -182,16 +184,45 @@ pub fn resolve_peer(
 /// Stand-in dial deadline before Phase 3 races (docs/03).
 pub const DIAL_DEADLINE: Duration = Duration::from_secs(3);
 
-/// Dials `resolved.candidate` under `resolved.expectation` and, when made
-/// under `Unpinned`, writes the `DeviceId` the channel authenticated back
-/// into the registry (docs/03, "The pin"). An `AlreadyPinned` refusal --
-/// a second device answering where an earlier pin named another -- fails
-/// the dial outright rather than being discarded (rule F6).
-pub async fn connect_and_pin(
+/// A Static Peer entry whose first connection has not been verified yet, if
+/// the dial was one. Give it to [`pin_once_verified`].
+#[must_use]
+pub struct PendingPin(Option<(StaticPeerId, DeviceId)>);
+
+/// Wraps `verify` so that a first connection to a Static Peer is pinned once
+/// its Attestation holds (docs/03, "Pin").
+///
+/// Pinning on the dial alone would let whoever answers first, an account or
+/// not, take the entry for good. An `AlreadyPinned` refusal fails the handshake.
+pub fn pin_once_verified<'r, V, Fut>(
+    registry: &'r tokio::sync::Mutex<StaticPeerRegistry>,
+    pending: PendingPin,
+    verify: V,
+) -> impl FnOnce(AttestationRequest) -> BoxFuture<'r, Result<TrustTier, String>> + Send + 'r
+where
+    V: FnOnce(AttestationRequest) -> Fut + Send + 'r,
+    Fut: Future<Output = Result<TrustTier, String>> + Send + 'r,
+{
+    move |request| {
+        Box::pin(async move {
+            let tier = verify(request).await?;
+            if let Some((static_id, device_id)) = pending.0 {
+                registry
+                    .lock()
+                    .await
+                    .pin(&static_id, device_id)
+                    .map_err(|e| format!("failed to pin static peer {static_id}: {e}"))?;
+            }
+            Ok(tier)
+        })
+    }
+}
+
+/// Dials `resolved.candidate` under `resolved.expectation`.
+pub async fn connect_to_peer(
     transports: &TransportSet,
-    registry: &tokio::sync::Mutex<StaticPeerRegistry>,
     resolved: ResolvedPeer,
-) -> Result<Box<dyn SecureChannel>, String> {
+) -> Result<(Box<dyn SecureChannel>, PendingPin), String> {
     let dialler = transports.dialler(&resolved.candidate).ok_or_else(|| {
         format!(
             "no transport in set can dial candidate {} at {}",
@@ -218,15 +249,8 @@ pub async fn connect_and_pin(
         )
     })?;
 
-    if let Some(static_id) = resolved.pin_target {
-        registry
-            .lock()
-            .await
-            .pin(&static_id, channel.peer())
-            .map_err(|e| format!("failed to pin static peer {static_id}: {e}"))?;
-    }
-
-    Ok(channel)
+    let pending = PendingPin(resolved.pin_target.map(|id| (id, channel.peer())));
+    Ok((channel, pending))
 }
 
 /// Distinct discovery sources that reported `peer`, preserving observation

@@ -47,23 +47,50 @@ pub const DENY_PATTERNS: &[&[PatternPart]] = &[
     &[PatternPart::Glob("id_ecdsa", "")],
 ];
 
-fn part_matches(part: &PatternPart, component: &str) -> bool {
+// Unicode's Default_Ignorable_Code_Point, which a casefolding ext4 or f2fs drops from names.
+fn is_ignorable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+            | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}' | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
+// Case-insensitive filesystems open `.ssh` under spellings ASCII case folding does not join.
+fn fold(component: &str) -> String {
+    component
+        .chars()
+        .filter(|c| !is_ignorable(*c))
+        // The first pass is for the capital sharp s, which is its own upper case.
+        .flat_map(char::to_lowercase)
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+const PARTIAL_ROOT: &str = ".tradr-partial";
+
+// Windows ignores spaces before the first dot, so `CON .txt` is the console too.
+pub(crate) fn is_windows_reserved(stem: &str) -> bool {
+    let stem = stem.trim_end_matches(' ');
+    WINDOWS_RESERVED
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(stem))
+}
+
+fn part_matches(part: &PatternPart, folded: &str) -> bool {
     match part {
-        PatternPart::Exact(pattern) => component.eq_ignore_ascii_case(pattern),
-        PatternPart::Glob(prefix, suffix) => {
-            let bytes = component.as_bytes();
-            if bytes.len() < prefix.len() + suffix.len() {
-                return false;
-            }
-            let head = &bytes[..prefix.len()];
-            let tail = &bytes[bytes.len() - suffix.len()..];
-            head.eq_ignore_ascii_case(prefix.as_bytes())
-                && tail.eq_ignore_ascii_case(suffix.as_bytes())
-        }
+        PatternPart::Exact(pattern) => folded == *pattern,
+        PatternPart::Glob(prefix, suffix) => folded
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.ends_with(suffix)),
     }
 }
 
-fn pattern_matches_run(pattern: &[PatternPart], components: &[&str]) -> bool {
+fn pattern_matches_run(pattern: &[PatternPart], components: &[String]) -> bool {
     if components.len() < pattern.len() {
         return false;
     }
@@ -77,9 +104,10 @@ fn pattern_matches_run(pattern: &[PatternPart], components: &[&str]) -> bool {
 
 /// Checks whether a component slice matches any pattern in the default deny list.
 pub fn is_denied(components: &[&str]) -> bool {
+    let folded: Vec<String> = components.iter().map(|c| fold(c)).collect();
     DENY_PATTERNS
         .iter()
-        .any(|pattern| pattern_matches_run(pattern, components))
+        .any(|pattern| pattern_matches_run(pattern, &folded))
 }
 
 /// Checks whether components represent a partial transfer staging path.
@@ -91,13 +119,47 @@ pub fn is_partial_staging(components: &[&str]) -> bool {
 /// Checks whether a component slice is denied for write operations.
 pub fn is_denied_for_write(components: &[&str]) -> bool {
     if is_partial_staging(components) {
+        let folded: Vec<String> = components.iter().map(|c| fold(c)).collect();
         DENY_PATTERNS
             .iter()
             .filter(|p| !matches!(p.first(), Some(PatternPart::Exact(name)) if *name == ".tradr-partial"))
-            .any(|pattern| pattern_matches_run(pattern, components))
+            .any(|pattern| pattern_matches_run(pattern, &folded))
     } else {
         is_denied(components)
     }
+}
+
+/// Whether `at` is the staging area or inside it, which only this device's own transfers may touch.
+pub fn is_staging_area(at: &RelPath) -> bool {
+    at.components()
+        .next()
+        .is_some_and(|first| fold(first) == PARTIAL_ROOT)
+}
+
+/// Whether an entry holds a denied one only by its own name, as `.docker` does for `config.json`.
+pub(crate) fn gives_away(components: &[&str]) -> bool {
+    let folded: Vec<String> = components.iter().map(|c| fold(c)).collect();
+    DENY_PATTERNS.iter().any(|pattern| {
+        (1..pattern.len()).any(|held| {
+            folded.len() >= held
+                && pattern
+                    .iter()
+                    .zip(&folded[folded.len() - held..])
+                    .take(held)
+                    .all(|(part, comp)| part_matches(part, comp))
+        })
+    })
+}
+
+/// Validates a rename: both names against the deny list, and that moving `from` would not
+/// carry a denied entry to an allowed name.
+pub fn check_deny_list_rename(from: &RelPath, to: &RelPath) -> Result<(), VfsError> {
+    check_deny_list_write(from)?;
+    check_deny_list(to)?;
+    if gives_away(&from.components().collect::<Vec<_>>()) {
+        return Err(VfsError::DenyListed);
+    }
+    Ok(())
 }
 
 /// Validates that a path is not blocked by the default deny list.
@@ -129,6 +191,8 @@ pub enum SanitizationError {
     ControlCharacters,
     /// Path contained bidirectional overrides, embeddings, or isolates.
     BidiOverride,
+    /// Path named something the deny list keeps from every peer.
+    DeniedName,
     /// Path failed validation as a relative path.
     InvalidRelPath(RelPathError),
 }
@@ -147,6 +211,7 @@ impl fmt::Display for SanitizationError {
                     "destination path contains bidirectional overrides or isolates"
                 )
             }
+            Self::DeniedName => write!(f, "destination path is on the deny list"),
             Self::InvalidRelPath(err) => write!(f, "invalid relative path: {err}"),
         }
     }
@@ -224,10 +289,7 @@ pub fn sanitize_destination_path(raw_path: &str) -> Result<RelPath, Sanitization
             None => (&replaced[..], ""),
         };
 
-        if WINDOWS_RESERVED
-            .iter()
-            .any(|&reserved| reserved.eq_ignore_ascii_case(stem))
-        {
+        if is_windows_reserved(stem) {
             sanitized_components.push(format!("{stem}_{ext}"));
         } else {
             sanitized_components.push(replaced);
@@ -238,13 +300,18 @@ pub fn sanitize_destination_path(raw_path: &str) -> Result<RelPath, Sanitization
         return RelPath::new("").map_err(SanitizationError::from);
     }
 
+    let names: Vec<&str> = sanitized_components.iter().map(String::as_str).collect();
+    if is_denied(&names) {
+        return Err(SanitizationError::DeniedName);
+    }
+
     let joined = sanitized_components.join("/");
     RelPath::new(&joined).map_err(SanitizationError::from)
 }
 
 /// Returns the relative path for the staging root of partial transfers.
 pub fn partial_root_rel_path() -> RelPath {
-    RelPath::new(".tradr-partial").expect("partial root path must be a valid RelPath")
+    RelPath::new(PARTIAL_ROOT).expect("partial root path must be a valid RelPath")
 }
 
 /// Returns the relative path for a transfer's partial directory.

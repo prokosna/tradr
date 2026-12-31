@@ -14,9 +14,15 @@ import { App } from "./App.js";
 import {
 	fixtureCommands,
 	fixtureKnownDevices,
+	fixtureSharedFiles,
 	resetFixtureReceived,
 } from "./preview/fixtures.js";
-import type { SharedFilePayload, ShareIntent } from "./types.js";
+import type { SharedFilePayload } from "./types.js";
+
+async function share({ files }: { files: SharedFilePayload[] }): Promise<void> {
+	fixtureSharedFiles.push(...files);
+	await emit("share-intent");
+}
 
 describe("App component", () => {
 	const recordedCalls: { cmd: string; payload?: unknown }[] = [];
@@ -30,6 +36,7 @@ describe("App component", () => {
 		customHandlers = {};
 		window.location.hash = "";
 		resetFixtureReceived();
+		fixtureSharedFiles.length = 0;
 		mockIPC(
 			async (cmd: string, payload?: unknown) => {
 				recordedCalls.push({ cmd, payload });
@@ -83,17 +90,8 @@ describe("App component", () => {
 			},
 		];
 
-		const intent: ShareIntent = {
-			action: "send",
-			mimeType: null,
-			extraText: null,
-			targetDevice: null,
-			transferId: null,
-			files: stagedFiles,
-		};
-
 		await act(async () => {
-			await emit("share-intent", intent);
+			await share({ files: stagedFiles });
 		});
 
 		expect(screen.getByRole("heading", { name: "Send to" })).toBeDefined();
@@ -116,6 +114,58 @@ describe("App component", () => {
 		expect(screen.getByRole("button", { name: "Select files" })).toBeDefined();
 	});
 
+	it("shows a share that arrived before the app was listening", async () => {
+		fixtureSharedFiles.push({
+			name: "photo.jpg",
+			size: 1024,
+			cachePath: null,
+			adoptedId: "adopted-1",
+		});
+
+		// As main.tsx renders it: the first of two mounts may be the one that takes the files.
+		render(
+			<StrictMode>
+				<App />
+			</StrictMode>,
+		);
+
+		await screen.findByRole("heading", { name: "Send to" });
+		fireEvent.click(await screen.findByText("Pixel 8"));
+		await waitFor(() => {
+			expect(recordedCalls).toContainEqual({
+				cmd: "plugin:tradr|send_files",
+				payload: {
+					peerId: "dev-pixel-8",
+					files: [],
+					adoptedIds: ["adopted-1"],
+				},
+			});
+		});
+	});
+
+	it("sends a share nowhere until a device is chosen", async () => {
+		render(<App />);
+		await screen.findByText("Pixel 8");
+
+		await act(async () => {
+			await share({
+				files: [
+					{
+						name: "photo.jpg",
+						size: 1024,
+						cachePath: "/tmp/photo.jpg",
+						adoptedId: null,
+					},
+				],
+			});
+		});
+
+		expect(screen.getByRole("heading", { name: "Send to" })).toBeDefined();
+		expect(
+			recordedCalls.filter((c) => c.cmd === "plugin:tradr|send_files"),
+		).toHaveLength(0);
+	});
+
 	it("displays Waiting… on a second device tile when queued behind an active send", async () => {
 		let resolveFirstSend!: (paths: string[]) => void;
 		const firstSendPromise = new Promise<string[]>((resolve) => {
@@ -131,12 +181,7 @@ describe("App component", () => {
 		await screen.findByText("ThinkPad");
 
 		await act(async () => {
-			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
+			await share({
 				files: [
 					{
 						name: "first.txt",
@@ -151,12 +196,7 @@ describe("App component", () => {
 		fireEvent.click(screen.getByText("Pixel 8"));
 
 		await act(async () => {
-			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
+			await share({
 				files: [
 					{
 						name: "second.txt",
@@ -191,12 +231,7 @@ describe("App component", () => {
 		await screen.findByText("Pixel 8");
 
 		await act(async () => {
-			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
+			await share({
 				files: [
 					{
 						name: "photo.jpg",
@@ -253,12 +288,7 @@ describe("App component", () => {
 		await screen.findByText("Pixel 8");
 
 		await act(async () => {
-			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
+			await share({
 				files: [
 					{
 						name: "important-document.pdf",
@@ -803,12 +833,7 @@ describe("App component", () => {
 		await screen.findByText("ThinkPad");
 
 		await act(async () => {
-			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
+			await share({
 				files: [
 					{
 						name: "first.txt",
@@ -823,12 +848,7 @@ describe("App component", () => {
 		fireEvent.click(screen.getByText("Pixel 8"));
 
 		await act(async () => {
-			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
+			await share({
 				files: [
 					{
 						name: "second.txt",
@@ -907,12 +927,7 @@ describe("App component", () => {
 		await screen.findByText("ThinkPad");
 
 		await act(async () => {
-			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
+			await share({
 				files: [
 					{
 						name: "first.txt",
@@ -927,12 +942,7 @@ describe("App component", () => {
 		fireEvent.click(screen.getByText("Pixel 8"));
 
 		await act(async () => {
-			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
+			await share({
 				files: [
 					{
 						name: "second.txt",
@@ -1006,12 +1016,7 @@ describe("App component", () => {
 		await screen.findByText("Pixel 8");
 
 		await act(async () => {
-			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
+			await share({
 				files: [
 					{
 						name: "first.txt",
@@ -1026,12 +1031,7 @@ describe("App component", () => {
 		fireEvent.click(screen.getByText("Pixel 8"));
 
 		await act(async () => {
-			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
+			await share({
 				files: [
 					{
 						name: "second.txt",
@@ -1190,6 +1190,7 @@ describe("App component", () => {
 			url: "http://brokr.local:8080",
 			last_pass: 1727654400,
 			delivered: 0,
+			refused: 0,
 			last_error: null,
 		});
 		customHandlers["plugin:tradr|list_known_devices"] = () => [
@@ -1206,12 +1207,7 @@ describe("App component", () => {
 		await screen.findByText("Offline Tablet");
 
 		await act(async () => {
-			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
+			await share({
 				files: [
 					{
 						name: "offline-notes.txt",
@@ -1261,6 +1257,7 @@ describe("App component", () => {
 			url: "http://brokr.local:8080",
 			last_pass: 1727654400,
 			delivered: 0,
+			refused: 0,
 			last_error: null,
 		});
 		customHandlers["plugin:tradr|list_known_devices"] = () => [
@@ -1277,12 +1274,7 @@ describe("App component", () => {
 		await screen.findByText("Offline Tablet");
 
 		await act(async () => {
-			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
+			await share({
 				files: [
 					{
 						name: "offline-notes.txt",
@@ -1309,6 +1301,7 @@ describe("App component", () => {
 			url: null,
 			last_pass: null,
 			delivered: 0,
+			refused: 0,
 			last_error: null,
 		});
 		customHandlers["plugin:tradr|list_known_devices"] = () => [
@@ -1325,12 +1318,7 @@ describe("App component", () => {
 		await screen.findByText("Offline Tablet");
 
 		await act(async () => {
-			await emit("share-intent", {
-				action: "send",
-				mimeType: null,
-				extraText: null,
-				targetDevice: null,
-				transferId: null,
+			await share({
 				files: [
 					{
 						name: "doc.txt",
@@ -1411,6 +1399,7 @@ describe("App component", () => {
 			url: null,
 			last_pass: null,
 			delivered: 0,
+			refused: 0,
 			last_error: null,
 		});
 
@@ -1433,6 +1422,7 @@ describe("App component", () => {
 			url: "http://brokr.local:8080",
 			last_pass: 1727654400,
 			delivered: 1,
+			refused: 0,
 			last_error: null,
 		});
 

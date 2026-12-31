@@ -157,6 +157,7 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 				url: null,
 				last_pass: null,
 				delivered: 0,
+				refused: 0,
 				last_error: null,
 			};
 			setStatus(updated);
@@ -287,6 +288,14 @@ export function BrokrSettings({ onStatusChange }: BrokrSettingsProps) {
 								Anyone with this link can add a device to your Brokr.
 							</p>
 						</div>
+					)}
+
+					{status.refused > 0 && (
+						<p className="small muted">
+							{status.refused === 1
+								? "1 delivery couldn't be verified and was dropped."
+								: `${status.refused} deliveries couldn't be verified and were dropped.`}
+						</p>
 					)}
 
 					{status.last_error && (

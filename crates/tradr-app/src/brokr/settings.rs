@@ -126,15 +126,31 @@ pub fn clear_join_token(store: &dyn SecretStore) -> Result<(), SettingsError> {
     store.remove(JOIN_TOKEN_SLOT).map_err(secret)
 }
 
-/// Reads the session token, or `None` when none was saved.
-pub fn load_session(store: &dyn SecretStore) -> Result<Option<Session>, SettingsError> {
-    Ok(load_text(store, SESSION_SLOT)?.map(Session::new))
+/// Reads the session token registered for `scope`, or `None` when none was
+/// saved or the saved one speaks for another scope.
+pub fn load_session(
+    store: &dyn SecretStore,
+    scope: &str,
+) -> Result<Option<Session>, SettingsError> {
+    let saved = load_text(store, SESSION_SLOT)?;
+    Ok(saved
+        .as_deref()
+        .and_then(|text| text.split_once('\n'))
+        .filter(|(saved_scope, _)| *saved_scope == scope)
+        .map(|(_, token)| Session::new(token.to_string())))
 }
 
-/// Stores the session token, replacing any saved before.
-pub fn save_session(store: &dyn SecretStore, session: &Session) -> Result<(), SettingsError> {
+/// Stores the session token registered for `scope`, replacing any saved before.
+pub fn save_session(
+    store: &dyn SecretStore,
+    scope: &str,
+    session: &Session,
+) -> Result<(), SettingsError> {
     store
-        .store(SESSION_SLOT, session.as_str().as_bytes())
+        .store(
+            SESSION_SLOT,
+            format!("{scope}\n{}", session.as_str()).as_bytes(),
+        )
         .map_err(secret)
 }
 

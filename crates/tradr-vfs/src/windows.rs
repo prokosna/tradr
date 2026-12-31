@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::SeekFrom;
-use std::path::PathBuf;
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use tradr_core::{
@@ -12,8 +13,10 @@ use tradr_core::{
 };
 
 use crate::sanitization::{
-    check_deny_list, check_deny_list_write, is_denied_for_write, partial_root_rel_path,
+    check_deny_list, check_deny_list_rename, check_deny_list_write, gives_away, is_denied,
+    is_denied_for_write, is_windows_reserved, partial_root_rel_path,
 };
+use crate::send_source::PrivateDir;
 
 #[derive(Debug, Clone)]
 struct RootEntry {
@@ -44,19 +47,101 @@ fn check_stat_kind(meta: &std::fs::Metadata) -> Result<EntryKind, VfsError> {
     }
 }
 
-fn resolve_path(root_entry: &RootEntry, at: &RelPath) -> Result<PathBuf, VfsError> {
-    let mut current_path = root_entry.canonical_path.clone();
+// Opens a reparse point itself instead of what it points to, so the handle shows its true kind.
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
-    for comp in at.components() {
-        current_path.push(comp);
+// `name:stream` opens an NTFS stream, and `name::$DATA` is a second spelling of `name`. The
+// rest are names a verbatim path can create but no ordinary program can then open or delete.
+fn check_component(component: &str) -> Result<(), VfsError> {
+    let stem = component.split('.').next().unwrap_or(component);
+    if component.contains(':') || component.ends_with(['.', ' ']) || is_windows_reserved(stem) {
+        return Err(VfsError::DenyListed);
+    }
+    Ok(())
+}
 
-        let meta = std::fs::symlink_metadata(&current_path).map_err(map_io_err)?;
+fn as_strs(names: &[String]) -> Vec<&str> {
+    names.iter().map(String::as_str).collect()
+}
+
+// An 8.3 short name reaches an entry under a name the caller's own deny check never saw. Only
+// a path asked for by its real names can be this device's own staging.
+fn check_real_names(real: &[&str], asked: &[&str]) -> Result<(), VfsError> {
+    let as_asked = real.len() == asked.len()
+        && real
+            .iter()
+            .zip(asked)
+            .all(|(real, asked)| real.eq_ignore_ascii_case(asked));
+    if !as_asked && is_denied(real) {
+        return Err(VfsError::DenyListed);
+    }
+    Ok(())
+}
+
+// Answers the names the filesystem itself gives the path.
+fn check_real_path(root: &RootEntry, path: &Path, asked: &[&str]) -> Result<Vec<String>, VfsError> {
+    let real = path.canonicalize().map_err(map_io_err)?;
+    let inside = real
+        .strip_prefix(&root.canonical_path)
+        .map_err(|_| VfsError::OutsideRoot)?;
+    let names: Vec<String> = inside
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    check_real_names(&as_strs(&names), asked)?;
+    Ok(names)
+}
+
+fn resolve_components(
+    root: &RootEntry,
+    components: &[&str],
+) -> Result<(PathBuf, Vec<String>), VfsError> {
+    let mut path = root.canonical_path.clone();
+    for comp in components {
+        check_component(comp)?;
+        path.push(comp);
+        let meta = std::fs::symlink_metadata(&path).map_err(map_io_err)?;
         if meta.file_type().is_symlink() {
             return Err(VfsError::UnsupportedEntry);
         }
     }
+    let real = if components.is_empty() {
+        Vec::new()
+    } else {
+        check_real_path(root, &path, components)?
+    };
+    Ok((path, real))
+}
 
-    Ok(current_path)
+fn resolve_path(root: &RootEntry, at: &RelPath) -> Result<PathBuf, VfsError> {
+    let components: Vec<&str> = at.components().collect();
+    resolve_components(root, &components).map(|(path, _)| path)
+}
+
+// The target itself may be absent; one that exists has to be what it is called.
+fn resolve_target(root: &RootEntry, target: &str, parents: &[&str]) -> Result<PathBuf, VfsError> {
+    let (parent, real_parents) = resolve_components(root, parents)?;
+    let path = parent.join(target);
+    check_component(target)?;
+    let asked = [parents, &[target]].concat();
+    check_real_names(&[&as_strs(&real_parents)[..], &[target]].concat(), &asked)?;
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            check_stat_kind(&meta)?;
+            check_real_path(root, &path, &asked)?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(map_io_err(e)),
+    }
+    Ok(path)
+}
+
+fn check_opened(file: File) -> Result<File, VfsError> {
+    let meta = file.metadata().map_err(map_io_err)?;
+    match check_stat_kind(&meta)? {
+        EntryKind::File => Ok(file),
+        EntryKind::Directory => Err(VfsError::WrongKind),
+    }
 }
 
 fn open_read_sync(root: &RootEntry, at: &RelPath) -> Result<File, VfsError> {
@@ -70,10 +155,12 @@ fn open_read_sync(root: &RootEntry, at: &RelPath) -> Result<File, VfsError> {
     if kind != EntryKind::File {
         return Err(VfsError::WrongKind);
     }
-    OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&path)
-        .map_err(map_io_err)
+        .map_err(map_io_err)?;
+    check_opened(file)
 }
 
 fn open_write_sync(root: &RootEntry, at: &RelPath) -> Result<File, VfsError> {
@@ -81,42 +168,25 @@ fn open_write_sync(root: &RootEntry, at: &RelPath) -> Result<File, VfsError> {
         return Err(VfsError::ReadOnly);
     }
     check_deny_list_write(at)?;
-    if at.as_str().is_empty() {
-        return Err(VfsError::WrongKind);
-    }
-
-    let mut parent_path = root.canonical_path.clone();
     let components: Vec<&str> = at.components().collect();
-    if components.is_empty() {
+    let Some((target, parents)) = components.split_last() else {
+        return Err(VfsError::WrongKind);
+    };
+    let path = resolve_target(root, target, parents)?;
+    if let Ok(meta) = std::fs::symlink_metadata(&path)
+        && check_stat_kind(&meta)? != EntryKind::File
+    {
         return Err(VfsError::WrongKind);
     }
-    let (target, parents) = components.split_last().unwrap();
-
-    for comp in parents {
-        parent_path.push(comp);
-        let meta = std::fs::symlink_metadata(&parent_path).map_err(map_io_err)?;
-        if meta.file_type().is_symlink() {
-            return Err(VfsError::UnsupportedEntry);
-        }
-    }
-
-    parent_path.push(target);
-    let path = parent_path;
-
-    if let Ok(meta) = std::fs::symlink_metadata(&path) {
-        let kind = check_stat_kind(&meta)?;
-        if kind != EntryKind::File {
-            return Err(VfsError::WrongKind);
-        }
-    }
-
-    OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&path)
-        .map_err(map_io_err)
+        .map_err(map_io_err)?;
+    check_opened(file)
 }
 
 fn stat_sync(root: &RootEntry, at: &RelPath) -> Result<Metadata, VfsError> {
@@ -153,8 +223,12 @@ fn create_dir_sync(root: &RootEntry, at: &RelPath) -> Result<(), VfsError> {
     }
 
     let mut current_path = root.canonical_path.clone();
+    let mut walked = Vec::new();
+    let mut real: Vec<String> = Vec::new();
     for comp in at.components() {
+        check_component(comp)?;
         current_path.push(comp);
+        walked.push(comp);
 
         match std::fs::symlink_metadata(&current_path) {
             Ok(meta) => {
@@ -164,8 +238,11 @@ fn create_dir_sync(root: &RootEntry, at: &RelPath) -> Result<(), VfsError> {
                 if !meta.is_dir() {
                     return Err(VfsError::WrongKind);
                 }
+                real = check_real_path(root, &current_path, &walked)?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                real.push(comp.to_string());
+                check_real_names(&as_strs(&real), &walked)?;
                 std::fs::create_dir_all(&current_path).map_err(map_io_err)?;
             }
             Err(e) => return Err(map_io_err(e)),
@@ -212,13 +289,16 @@ fn rename_internal(
     if root.read_only {
         return Err(VfsError::ReadOnly);
     }
-    check_deny_list_write(from)?;
-    check_deny_list(to)?;
+    check_deny_list_rename(from, to)?;
     if from.as_str().is_empty() || to.as_str().is_empty() {
         return Err(VfsError::WrongKind);
     }
 
-    let from_path = resolve_path(root, from)?;
+    let from_components: Vec<&str> = from.components().collect();
+    let (from_path, from_real) = resolve_components(root, &from_components)?;
+    if gives_away(&as_strs(&from_real)) {
+        return Err(VfsError::DenyListed);
+    }
 
     let to_components: Vec<&str> = to.components().collect();
     let (to_target, to_parents) = match to_components.split_last() {
@@ -233,21 +313,17 @@ fn rename_internal(
         }
     }
 
-    let mut to_parent_path = root.canonical_path.clone();
-    for comp in to_parents {
-        to_parent_path.push(comp);
-        let meta = std::fs::symlink_metadata(&to_parent_path).map_err(map_io_err)?;
-        if meta.file_type().is_symlink() {
-            return Err(VfsError::UnsupportedEntry);
-        }
-    }
-    let to_path = to_parent_path.join(to_target);
+    check_component(to_target)?;
+    let (to_parent, real_parents) = resolve_components(root, to_parents)?;
+    check_real_names(
+        &[&as_strs(&real_parents)[..], &[to_target]].concat(),
+        &to_components,
+    )?;
+    let to_path = to_parent.join(to_target);
 
     match mode {
         RenameMode::Replace => {
-            if let Ok(meta) = std::fs::symlink_metadata(&to_path) {
-                check_stat_kind(&meta)?;
-            }
+            resolve_target(root, to_target, to_parents)?;
             std::fs::rename(&from_path, &to_path).map_err(map_io_err)?;
         }
         RenameMode::NoReplace(lock) => {
@@ -270,7 +346,8 @@ fn rename_sync(root: &RootEntry, from: &RelPath, to: &RelPath) -> Result<(), Vfs
 }
 
 fn list_dir_sync(root: &RootEntry, at: &RelPath) -> Result<Vec<DirEntry>, VfsError> {
-    let path = resolve_path(root, at)?;
+    let asked: Vec<&str> = at.components().collect();
+    let (path, real) = resolve_components(root, &asked)?;
     let meta = std::fs::symlink_metadata(&path).map_err(map_io_err)?;
     let kind = check_stat_kind(&meta)?;
     if kind != EntryKind::Directory {
@@ -278,7 +355,7 @@ fn list_dir_sync(root: &RootEntry, at: &RelPath) -> Result<Vec<DirEntry>, VfsErr
     }
 
     let mut entries = Vec::new();
-    let parent_components: Vec<&str> = at.components().collect();
+    let parent_components = as_strs(&real);
 
     let read_dir = std::fs::read_dir(&path).map_err(map_io_err)?;
     for entry_res in read_dir {
@@ -403,6 +480,7 @@ impl WriteAt for WindowsWriteHandle {
 pub struct WindowsVfs {
     roots: RwLock<HashMap<u64, RootEntry>>,
     scratch_dir: Option<PathBuf>,
+    private_dir: Option<PrivateDir>,
     placement_lock: Arc<Mutex<()>>,
 }
 
@@ -411,6 +489,7 @@ impl WindowsVfs {
         Self {
             roots: RwLock::new(HashMap::new()),
             scratch_dir: None,
+            private_dir: None,
             placement_lock: Arc::new(Mutex::new(())),
         }
     }
@@ -419,6 +498,19 @@ impl WindowsVfs {
     pub fn with_scratch_dir(mut self, dir: PathBuf) -> Self {
         self.scratch_dir = Some(dir);
         self
+    }
+
+    /// Names a directory nothing may be sent from, apart from `except`: the
+    /// places inside it where files wait to be sent.
+    pub fn with_private_dir(mut self, dir: PathBuf, except: Vec<PathBuf>) -> Self {
+        self.private_dir = Some(PrivateDir { dir, except });
+        self
+    }
+
+    /// Refuses a file no send may read: one the deny list names anywhere
+    /// along its path, or one in this app's private directory (docs/06).
+    pub fn check_send_source(&self, file: &std::path::Path) -> Result<(), VfsError> {
+        crate::send_source::check(file, self.private_dir.as_ref())
     }
 
     /// Allocates an anonymous scratch file for spooling temporary data.

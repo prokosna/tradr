@@ -8,8 +8,8 @@ use common::{
     AUD, CountingFetch, ISS, KID, NOW, OWN_SUB, clock_at, identity, profile, published_key, token,
 };
 use tradr_app::account_switch::{
-    PendingSwitch, keep_account_of_record, load_account_of_record, needs_confirmation,
-    previous_account,
+    PendingSwitch, PreviousAccount, keep_account_of_record, load_account_of_record,
+    needs_confirmation, previous_account,
 };
 use tradr_app::paths::account_path;
 use tradr_app::peer_trust::PeerTrust;
@@ -95,47 +95,71 @@ async fn adopting_a_verified_sign_in_makes_it_the_devices_account_and_attestatio
 async fn the_live_sign_in_is_the_previous_account_over_the_record() {
     let state = signed_in_as(OWN_SUB).await;
 
-    let previous = previous_account(&state, Some(other_account()));
+    let previous = previous_account(&state, Ok(Some(other_account())));
 
-    assert_eq!(previous, Some(own_account()));
+    assert_eq!(previous, PreviousAccount::Known(own_account()));
 }
 
 #[test]
 fn a_signed_out_device_falls_back_to_the_account_of_record() {
     let state = SignInState::empty();
 
-    let previous = previous_account(&state, Some(own_account()));
+    let previous = previous_account(&state, Ok(Some(own_account())));
 
-    assert_eq!(previous, Some(own_account()));
+    assert_eq!(previous, PreviousAccount::Known(own_account()));
 }
 
 #[test]
 fn a_device_that_never_signed_in_has_no_previous_account() {
-    assert_eq!(previous_account(&SignInState::empty(), None), None);
+    assert_eq!(
+        previous_account(&SignInState::empty(), Ok(None)),
+        PreviousAccount::None
+    );
+}
+
+// Whoever's Links are here, they were not this account's for certain.
+#[tokio::test]
+async fn an_unreadable_record_asks_unless_someone_is_signed_in() {
+    let damaged = || Err("the account record is malformed".to_string());
+
+    let signed_out = previous_account(&SignInState::empty(), damaged());
+    assert!(needs_confirmation(&signed_out, &own_account()));
+
+    let live = previous_account(&signed_in_as(OWN_SUB).await, damaged());
+    assert!(!needs_confirmation(&live, &own_account()));
 }
 
 // --- When to ask ---
 
 #[test]
 fn a_first_sign_in_needs_no_confirmation() {
-    assert!(!needs_confirmation(None, &own_account()));
+    assert!(!needs_confirmation(&PreviousAccount::None, &own_account()));
 }
 
 #[test]
 fn signing_in_as_the_same_account_needs_no_confirmation() {
-    assert!(!needs_confirmation(Some(&own_account()), &own_account()));
+    assert!(!needs_confirmation(
+        &PreviousAccount::Known(own_account()),
+        &own_account()
+    ));
 }
 
 #[test]
 fn signing_in_as_another_account_needs_confirmation() {
-    assert!(needs_confirmation(Some(&own_account()), &other_account()));
+    assert!(needs_confirmation(
+        &PreviousAccount::Known(own_account()),
+        &other_account()
+    ));
 }
 
 #[test]
 fn the_same_subject_under_another_issuer_is_another_account() {
     let elsewhere = AccountId::new("https://issuer.example", OWN_SUB);
 
-    assert!(needs_confirmation(Some(&own_account()), &elsewhere));
+    assert!(needs_confirmation(
+        &PreviousAccount::Known(own_account()),
+        &elsewhere
+    ));
 }
 
 // --- The account of record on disk ---

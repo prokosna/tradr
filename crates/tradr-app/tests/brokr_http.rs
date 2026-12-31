@@ -13,10 +13,10 @@ use futures_util::StreamExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tradr_app::brokr::{
-    BrokrApi, BrokrError, BrokrSettings, ByteStream, CollectContext, HttpBrokrApi, JoinToken,
-    OutboxState, PlacedDeliveries, RegisterRequest, Session, clear_join_token, clear_session,
-    clear_settings, collect_once, load_join_token, load_session, load_settings, save_join_token,
-    save_session, save_settings,
+    BrokrApi, BrokrError, BrokrSettings, ByteStream, CollectContext, CollectReport, HttpBrokrApi,
+    JoinToken, OutboxState, PlacedDeliveries, RegisterRequest, Session, clear_join_token,
+    clear_session, clear_settings, collect_once, load_join_token, load_session, load_settings,
+    save_join_token, save_session, save_settings,
 };
 use tradr_app::peer_trust::PeerTrust;
 use tradr_core::{DeviceId, KeyStore, RelPath, RootId};
@@ -195,6 +195,33 @@ async fn info_and_challenge_are_parsed() {
     assert_eq!(info.delivery_max_bytes, 100);
     assert_eq!(info.storage_max_bytes, 1000);
     assert_eq!(api.challenge().await.expect("challenge").nonce, "abcd");
+}
+
+#[tokio::test]
+async fn an_answer_longer_than_expected_is_not_read_to_the_end() {
+    let responder = Responder::start(|seen, _| {
+        let entry = br#"{"id":"aa","sender_device_id":"","size":1,"uploaded_at":1},"#;
+        let last = br#"{"id":"aa","sender_device_id":"","size":1,"uploaded_at":1}]"#;
+        if seen.request_line.starts_with("GET /v1/deliveries/inbox ") {
+            let mut body = b"[".to_vec();
+            while body.len() <= 4 * 1024 * 1024 {
+                body.extend_from_slice(entry);
+            }
+            body.extend_from_slice(last);
+            Reply::ok(&body)
+        } else {
+            let mut body = br#"{"nonce":"abcd"}"#.to_vec();
+            body.resize(64 * 1024 + 1, b' ');
+            Reply::ok(&body)
+        }
+    })
+    .await;
+    let api = HttpBrokrApi::new(&responder.url()).expect("adapter");
+
+    let nonce = api.challenge().await;
+    assert!(matches!(nonce, Err(BrokrError::Malformed(_))), "{nonce:?}");
+    let inbox = api.inbox(&session()).await;
+    assert!(matches!(inbox, Err(BrokrError::Malformed(_))));
 }
 
 #[tokio::test]
@@ -387,6 +414,10 @@ fn only_http_and_https_addresses_without_a_path_are_accepted() {
         "host",
         "http://host/sub",
         "data:text/plain,x",
+        "http://user@host",
+        "http://user:secret@host",
+        "http://host/?x=1",
+        "http://host/#x",
     ] {
         assert!(
             HttpBrokrApi::new(refused).is_err(),
@@ -433,7 +464,8 @@ fn collecting_is_a_send_future() {
     let api = HttpBrokrApi::new("http://127.0.0.1:1").expect("adapter");
     let session = session();
 
-    assert_send(collect_once(&api, &session, &ctx));
+    let mut report = CollectReport::default();
+    assert_send(collect_once(&api, &session, &ctx, &mut report));
 }
 
 #[test]
@@ -444,14 +476,14 @@ fn settings_round_trip_and_clear() {
 
     assert_eq!(load_settings(dir.path()).expect("load"), None);
     assert!(load_join_token(&store).expect("load").is_none());
-    assert!(load_session(&store).expect("load").is_none());
+    assert!(load_session(&store, "scope").expect("load").is_none());
 
     let settings = BrokrSettings {
         url: "https://brokr.example".to_string(),
     };
     save_settings(dir.path(), &settings).expect("save");
     save_join_token(&store, &JoinToken::new("join-secret".to_string())).expect("save");
-    save_session(&store, &Session::new("session-secret".to_string())).expect("save");
+    save_session(&store, "scope", &Session::new("session-secret".to_string())).expect("save");
 
     assert_eq!(load_settings(dir.path()).expect("load"), Some(settings));
     assert_eq!(
@@ -462,9 +494,14 @@ fn settings_round_trip_and_clear() {
         "join-secret"
     );
     assert_eq!(
-        load_session(&store).expect("load").expect("saved").as_str(),
+        load_session(&store, "scope")
+            .expect("load")
+            .expect("saved")
+            .as_str(),
         "session-secret"
     );
+
+    assert!(load_session(&store, "other").expect("load").is_none());
 
     clear_settings(dir.path()).expect("clear");
     clear_join_token(&store).expect("clear");
@@ -473,7 +510,7 @@ fn settings_round_trip_and_clear() {
 
     assert_eq!(load_settings(dir.path()).expect("load"), None);
     assert!(load_join_token(&store).expect("load").is_none());
-    assert!(load_session(&store).expect("load").is_none());
+    assert!(load_session(&store, "scope").expect("load").is_none());
 }
 
 #[test]
@@ -491,7 +528,7 @@ fn no_token_reaches_the_settings_file_or_a_debug_line() {
     let join = JoinToken::new("join-secret".to_string());
     let session = Session::new("session-secret".to_string());
     save_join_token(&store, &join).expect("save");
-    save_session(&store, &session).expect("save");
+    save_session(&store, "scope", &session).expect("save");
 
     let bytes = std::fs::read(dir.path().join("brokr.json")).expect("file");
     let text = String::from_utf8_lossy(&bytes);

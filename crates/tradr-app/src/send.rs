@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tradr_core::{
     Capabilities, Clock, DomainTag, ItemId, KeyBinding, KeyStore, OfferItem, PublicIdentity,
     RecvStream, RelPath, Rng, RootId, SecureChannel, TransferId, TransferOffer, TrustTier,
-    UnixTime, VersionRange, Vfs,
+    UnixTime, VersionRange, Vfs, VfsError,
 };
 use tradr_identity::hello::AttestationRequest;
 use tradr_identity::{OsRng, SystemClock};
@@ -164,6 +164,9 @@ pub async fn resolve_send_items(
             let r = RelPath::new(&file_name)
                 .map_err(|e| format!("invalid filename '{file_name}': {e}"))?;
 
+            vfs.check_send_source(std::path::Path::new(name))
+                .map_err(|e| format!("'{file_name}' cannot be sent: {e}"))?;
+
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             name.hash(&mut hasher);
@@ -175,6 +178,9 @@ pub async fn resolve_send_items(
         } else {
             let r =
                 RelPath::new(name).map_err(|e| format!("invalid relative path '{name}': {e}"))?;
+            if tradr_vfs::is_denied(&r.components().collect::<Vec<_>>()) {
+                return Err(format!("'{name}' cannot be sent: {}", VfsError::DenyListed));
+            }
             (root, r)
         };
         let meta = vfs

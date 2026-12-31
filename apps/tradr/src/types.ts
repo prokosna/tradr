@@ -14,15 +14,6 @@ export interface SharedFilePayload {
 	adoptedId: string | null;
 }
 
-export interface ShareIntent {
-	action: string;
-	mimeType: string | null;
-	extraText: string | null;
-	targetDevice: string | null;
-	transferId: string | null;
-	files: SharedFilePayload[];
-}
-
 // Mirrors the Rust struct crates/tauri-plugin-tradr/src/sign_in.rs
 // returns from `sign_in` and `sign_in_status`.
 export interface SignInOutcome {
@@ -186,6 +177,7 @@ export interface BrokrStatusDto {
 	url: string | null;
 	last_pass: number | null;
 	delivered: number;
+	refused: number;
 	last_error: string | null;
 }
 

@@ -39,9 +39,9 @@ BLE was removed ([ADR-0028](adr/0028-ble-removed.md)). Discovery is mDNS and Sta
   "expect_device_id": "3f9a..." }   // pinned on first connection
 ```
 
-- Stored in `static-peers.json`, rewritten whole. A missing file means an empty registry. **A malformed file is an error and is never replaced with an empty one**, because that would drop every pin.
+- Stored in `static-peers.json`, rewritten whole. A missing file means an empty registry. **A malformed file (two entries sharing an `id` included) is an error and is never replaced with an empty one**, because that would drop every pin.
 - Keyed by a random `id`, not by label or endpoints. A missing port defaults to `:21820`.
-- **Pin (Critical Module)**: an entry with `expect_device_id` dials with `PeerExpectation::Device`; otherwise `Unpinned`. The first successful connection writes the pin, and only into an empty slot. There is no re-pin: the user deletes and re-adds the entry.
+- **Pin (Critical Module)**: an entry with `expect_device_id` dials with `PeerExpectation::Device`; otherwise `Unpinned`. The first connection **whose Attestation holds** writes the pin (`pin_once_verified`), and only into an empty slot; pinning on the dial alone would let whoever answers first keep the entry. There is no re-pin: the user deletes and re-adds the entry.
 - The source never probes. It reports every entry at start and on each change.
 - Default port **UDP 21820**: not 51820, which is WireGuard's, and below the ephemeral range. The bind falls back to an ephemeral port; mDNS advertises the actual port.
 - The listener binds `[::]` with `IPV6_V6ONLY=false`, set explicitly through `socket2`.
@@ -72,7 +72,7 @@ Design (ICE / Happy Eyeballs style):
 3. **Adopt** the highest `class_weight - rtt_ms/10`. Weights: direct-quic 1000, wifi-direct 800, holepunch 700, relay 300. An unknown transport weighs 0.
 4. **Re-evaluate** mid-transfer: resume on a new path from the last verified chunk.
 
-**Built today**: phase 1 and a single dial of the highest-weight candidate this device can dial (ties keep list order), with a **3 s deadline** in `connect_and_pin`. Candidates for transports this device does not hold are skipped. Error messages distinguish *no candidates* from *none dialable here*. A failed dial triggers the mDNS recheck.
+**Built today**: phase 1 and a single dial of the highest-weight candidate this device can dial (ties keep list order), with a **3 s deadline** in `connect_to_peer`. Candidates for transports this device does not hold are skipped. Error messages distinguish *no candidates* from *none dialable here*. A failed dial triggers the mDNS recheck.
 
 ### Transport contract (Layer 1)
 

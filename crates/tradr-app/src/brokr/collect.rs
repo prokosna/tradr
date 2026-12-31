@@ -7,6 +7,7 @@ use tradr_core::{
 };
 use tradr_identity::AccountId;
 use tradr_identity::envelope::{EnvelopeReader, ReaderEvent};
+use tradr_vfs::sanitize_destination_path;
 
 use crate::peer_trust::{ClassifyCachedError, PeerTrust};
 use crate::transfer::{TransferSessionError, place_verified_file};
@@ -62,7 +63,6 @@ struct Partials {
     dir: RelPath,
     dests: Vec<RelPath>,
     current: Option<(usize, Box<dyn WriteAt>, u64)>,
-    placed: Vec<RelPath>,
 }
 
 fn local(e: impl std::fmt::Display) -> BrokrError {
@@ -74,28 +74,41 @@ fn partial_path(dir: &RelPath, index: usize) -> Result<RelPath, BrokrError> {
 }
 
 /// Collects every delivery waiting in the inbox, oldest first. A failure to
-/// reach the Brokr or to write locally leaves the delivery in place and ends
-/// the pass with an error; a delivery that cannot verify is acknowledged and
-/// reported instead.
+/// reach the Brokr ends the pass. One to write locally leaves that delivery in
+/// place and is the answer once the others were tried. A delivery that cannot
+/// verify is acknowledged and reported instead. `report` holds what was done
+/// even when the answer is an error.
 pub async fn collect_once<V: Vfs>(
     api: &dyn BrokrApi,
     session: &Session,
     ctx: &CollectContext<'_, V>,
-) -> Result<CollectReport, BrokrError> {
+    report: &mut CollectReport,
+) -> Result<(), BrokrError> {
     let mut entries = api.inbox(session).await?;
     entries.sort_by_key(|e| e.uploaded_at);
 
     let listed: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
     ctx.placed.retain_listed(&listed).map_err(local)?;
 
-    let mut report = CollectReport::default();
+    let mut failed = None;
     for entry in &entries {
-        match collect_delivery(api, session, ctx, entry).await? {
-            None => report.delivered += 1,
-            Some(reason) => report.refused.push((entry.id.clone(), reason)),
+        match collect_delivery(api, session, ctx, entry).await {
+            Ok(None) => report.delivered += 1,
+            Ok(Some(reason)) => {
+                eprintln!("brokr: a delivery was refused: {reason}");
+                report.refused.push((entry.id.clone(), reason));
+            }
+            Err(e @ BrokrError::Local(_)) => {
+                eprintln!("brokr: a delivery could not be placed: {e}");
+                failed.get_or_insert(e);
+            }
+            Err(e) => return Err(e),
         }
     }
-    Ok(report)
+    match failed {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 // Answers `None` when delivered and the refusal reason otherwise.
@@ -193,7 +206,6 @@ async fn attempt<V: Vfs>(
         dir: dir.clone(),
         dests: Vec::new(),
         current: None,
-        placed: Vec::new(),
     };
 
     while let Some(chunk) = stream.next().await {
@@ -216,13 +228,53 @@ async fn attempt<V: Vfs>(
     }
     drop(stream);
 
-    match reader.finish() {
-        Ok(manifest) => Ok(Step::Opened {
-            sender: manifest.sender().device_id(),
-            placed: partials.placed,
-        }),
-        Err(e) => Ok(Step::Refused(e.to_string())),
+    let sender = match reader.finish() {
+        Ok(manifest) => manifest.sender().device_id(),
+        Err(e) => return Ok(Step::Refused(e.to_string())),
+    };
+    place_all(ctx, partials, sender).await
+}
+
+// Runs only once the whole envelope verified, so a cut-off one places nothing.
+async fn place_all<V: Vfs>(
+    ctx: &CollectContext<'_, V>,
+    partials: Partials,
+    sender: DeviceId,
+) -> Result<Step, BrokrError> {
+    let mut placed = Vec::with_capacity(partials.dests.len());
+    for (index, dest) in partials.dests.iter().enumerate() {
+        let from = partial_path(&partials.dir, index)?;
+        match place_verified_file(ctx.vfs, ctx.root, &from, dest).await {
+            Ok(path) => placed.push(path),
+            Err(e) => {
+                take_back(ctx, &partials.dir, &placed).await?;
+                return match e {
+                    TransferSessionError::Vfs(e) => Err(local(e)),
+                    e => Ok(Step::Refused(e.to_string())),
+                };
+            }
+        }
     }
+    Ok(Step::Opened { sender, placed })
+}
+
+// The delivery is tried again on the next pass, which would place these twice.
+async fn take_back<V: Vfs>(
+    ctx: &CollectContext<'_, V>,
+    dir: &RelPath,
+    placed: &[RelPath],
+) -> Result<(), BrokrError> {
+    let mut failed = None;
+    for (index, path) in placed.iter().enumerate() {
+        let back = partial_path(dir, index)?;
+        match ctx.vfs.rename_no_replace(ctx.root, path, &back).await {
+            Ok(()) | Err(VfsError::NotFound) => {}
+            Err(e) => {
+                failed.get_or_insert(local(e));
+            }
+        }
+    }
+    failed.map_or(Ok(()), Err)
 }
 
 async fn apply<V: Vfs>(
@@ -232,11 +284,12 @@ async fn apply<V: Vfs>(
 ) -> Result<Option<Step>, BrokrError> {
     match event {
         ReaderEvent::Manifest(manifest) => {
-            partials.dests = manifest
-                .items()
-                .iter()
-                .map(|item| item.rel_path().clone())
-                .collect();
+            for item in manifest.items() {
+                match sanitize_destination_path(item.rel_path().as_str()) {
+                    Ok(dest) => partials.dests.push(dest),
+                    Err(e) => return Ok(Some(Step::Refused(e.to_string()))),
+                }
+            }
             ctx.vfs
                 .create_dir(ctx.root, &partials.dir)
                 .await
@@ -253,16 +306,6 @@ async fn apply<V: Vfs>(
             ensure_open(ctx, partials, index).await?;
             if let Some((_, mut writer, _)) = partials.current.take() {
                 writer.sync().await.map_err(local)?;
-            }
-            let from = partial_path(&partials.dir, index)?;
-            let dest = partials
-                .dests
-                .get(index)
-                .ok_or_else(|| BrokrError::Malformed("item index outside the manifest".into()))?;
-            match place_verified_file(ctx.vfs, ctx.root, &from, dest).await {
-                Ok(placed) => partials.placed.push(placed),
-                Err(TransferSessionError::Vfs(e)) => return Err(local(e)),
-                Err(e) => return Ok(Some(Step::Refused(e.to_string()))),
             }
         }
     }

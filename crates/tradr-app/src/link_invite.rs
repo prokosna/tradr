@@ -66,13 +66,15 @@ pub trait ProposalSink: Send + Sync {
 /// Why `LinkInviteState::open` or `LinkInviteState::answer` refused.
 #[derive(Debug)]
 pub enum InviteWindowError {
-    /// `open` was called while a decision from a person is still parked.
-    /// Discarding that decision to show a fresh invite would drop the
-    /// exchange it belongs to on the floor mid-read.
+    /// `open` was called while a reply is being verified or a decision from
+    /// a person is still parked. A second exchange beside the first could put
+    /// its proposal under a press meant for the other.
     DecisionPending,
-    /// `answer` was called with nothing parked, or with a receiver no
-    /// exchange is listening on any more.
+    /// `answer` named a proposal that is not the one parked, or whose
+    /// exchange is no longer listening.
     NoPendingDecision,
+    /// This device changed accounts after the caller read its token.
+    AccountChanged,
 }
 
 impl fmt::Display for InviteWindowError {
@@ -81,10 +83,11 @@ impl fmt::Display for InviteWindowError {
             Self::DecisionPending => {
                 write!(
                     f,
-                    "a decision from a person is still waiting to be answered"
+                    "a reply to the last invite is still waiting to be answered"
                 )
             }
             Self::NoPendingDecision => write!(f, "no decision is waiting to be answered"),
+            Self::AccountChanged => write!(f, "this device changed accounts while linking"),
         }
     }
 }
@@ -101,6 +104,14 @@ struct Parked {
 #[derive(Default)]
 struct Inner {
     open: Option<Invite>,
+    // Set from the moment a reply takes the invite until its exchange ends.
+    serving: bool,
+    // Set by a switch while an exchange is served, so that one ends as declined.
+    closed: bool,
+    // Counts closings, so an exchange this device started can tell that one came between.
+    generation: u64,
+    // Set while the previous account's Links are being removed.
+    switching: bool,
     pending: Option<Parked>,
 }
 
@@ -111,6 +122,37 @@ struct Inner {
 /// and closing the window on a `LinkReply` must never race anything else.
 pub struct LinkInviteState {
     inner: Mutex<Inner>,
+}
+
+/// An account switch in progress.
+#[must_use]
+pub struct AccountSwitch<'a> {
+    window: &'a LinkInviteState,
+}
+
+impl Drop for AccountSwitch<'_> {
+    // Until now a caller could still read the token of the account that just left.
+    fn drop(&mut self) {
+        let mut inner = self.window.lock();
+        inner.close();
+        inner.switching = false;
+    }
+}
+
+impl Inner {
+    fn close(&mut self) {
+        self.open = None;
+        self.pending = None;
+        self.closed = true;
+        self.generation += 1;
+    }
+
+    fn check(&self, generation: u64) -> Result<(), InviteWindowError> {
+        if self.switching || self.generation != generation {
+            return Err(InviteWindowError::AccountChanged);
+        }
+        Ok(())
+    }
 }
 
 impl LinkInviteState {
@@ -129,13 +171,14 @@ impl LinkInviteState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Opens `invite`, replacing whatever was open. Refused while a
-    /// decision from a person is still parked (docs/11):
-    /// answering it, one way or the other, is what frees this window to
-    /// be opened again.
-    pub fn open(&self, invite: Invite) -> Result<(), InviteWindowError> {
+    /// Opens `invite`, replacing whatever was open. Refused while an
+    /// exchange is being served (docs/11): its end, by an answer or by its
+    /// deadline, is what frees this window to be opened again. Refused too when the
+    /// window was closed since `generation`, whose token the invite carries.
+    pub fn open(&self, generation: u64, invite: Invite) -> Result<(), InviteWindowError> {
         let mut inner = self.lock();
-        if inner.pending.is_some() {
+        inner.check(generation)?;
+        if inner.serving {
             return Err(InviteWindowError::DecisionPending);
         }
         inner.open = Some(invite);
@@ -147,27 +190,69 @@ impl LinkInviteState {
         self.lock().open.clone()
     }
 
-    /// Takes and closes the window, but only when the invite it holds
-    /// carries `id`; leaves it exactly as it was otherwise. A `LinkReply`
-    /// is the first frame on a stream with no session, so closing on an
-    /// unnamed invite would let a stranger close someone else's window for
-    /// one connection (docs/11). Expiry is `serve_link_reply`'s own job.
-    pub fn take_if(&self, id: &InviteId) -> Option<Invite> {
+    /// Closes the window for an account switch; an exchange being served ends as declined.
+    /// Nothing is opened or recorded until the guard is dropped, nor by anyone who read the
+    /// generation before that.
+    pub fn switch_accounts(&self) -> AccountSwitch<'_> {
         let mut inner = self.lock();
-        match &inner.open {
-            Some(invite) if invite.invite_id() == id => inner.open.take(),
-            _ => None,
-        }
+        inner.close();
+        inner.switching = true;
+        drop(inner);
+        AccountSwitch { window: self }
     }
 
-    /// Parks `proposal` and a fresh channel for a person's decision on it,
-    /// replacing anything parked before -- which `clear_pending` on every
-    /// exit of `LinkService::serve` ensures is never a decision still
-    /// awaited by a live exchange.
-    pub fn park(&self, proposal: LinkProposalDto) -> oneshot::Receiver<LinkDecision> {
+    /// What `open` and `record_since` compare. Read before the account's token is.
+    pub fn generation(&self) -> u64 {
+        self.lock().generation
+    }
+
+    /// Runs `record` for an exchange this device started at `generation`, unless the
+    /// window was closed since.
+    pub fn record_since(
+        &self,
+        generation: u64,
+        record: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let inner = self.lock();
+        inner.check(generation).map_err(|e| e.to_string())?;
+        record()
+    }
+
+    // Takes the invite to serve one reply, but only when the window holds
+    // `id`. A `LinkReply` is the first frame on a stream with no session, so
+    // closing on an unnamed invite would let a stranger close someone else's
+    // window for one connection (docs/11).
+    fn serve_one(&self, id: &InviteId) -> Option<Serving<'_>> {
+        let mut inner = self.lock();
+        let invite = inner.open.take_if(|open| open.invite_id() == id)?;
+        inner.serving = true;
+        inner.closed = false;
+        Some(Serving {
+            window: self,
+            invite,
+        })
+    }
+
+    // Parks `proposal` and a fresh channel for a person's decision on it.
+    // `serving` keeps this the only exchange that can. `None` once closed.
+    fn park(&self, proposal: LinkProposalDto) -> Option<oneshot::Receiver<LinkDecision>> {
+        let mut inner = self.lock();
+        if inner.closed {
+            return None;
+        }
         let (sender, receiver) = oneshot::channel();
-        self.lock().pending = Some(Parked { proposal, sender });
-        receiver
+        inner.pending = Some(Parked { proposal, sender });
+        Some(receiver)
+    }
+
+    // Runs `record` unless the window was closed. The lock is held across it,
+    // so a switch comes either before the Link exists or after it is there.
+    fn unless_closed(&self, record: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let inner = self.lock();
+        if inner.closed {
+            return Err("the invite was withdrawn".to_string());
+        }
+        record()
     }
 
     /// The proposal currently waiting on a person, if any.
@@ -178,30 +263,34 @@ impl LinkInviteState {
             .map(|parked| parked.proposal.clone())
     }
 
-    /// Takes the parked decision and sends `decision` on it. The first
-    /// answer takes the parked place with it, so a second call finds
-    /// nothing to answer rather than being held for whichever exchange
-    /// parks next -- which would be a different peer approved by a press
-    /// meant for this one.
-    pub fn answer(&self, decision: LinkDecision) -> Result<(), InviteWindowError> {
+    /// Sends `decision` on the parked proposal carrying `link_id`, the one
+    /// the person was looking at. Any other is left waiting: a proposal can
+    /// expire on screen and another take its place before the press lands.
+    pub fn answer(&self, link_id: &str, decision: LinkDecision) -> Result<(), InviteWindowError> {
         let sender = self
             .lock()
             .pending
-            .take()
+            .take_if(|parked| parked.proposal.link_id == link_id)
             .ok_or(InviteWindowError::NoPendingDecision)?
             .sender;
         sender
             .send(decision)
             .map_err(|_| InviteWindowError::NoPendingDecision)
     }
+}
 
-    /// Drops any parked decision. Called on every exit of
-    /// `LinkService::serve`, including its error paths: an exchange that
-    /// ended with its deadline firing leaves `decide`'s future cancelled
-    /// and nothing sent, and without this the slot it left behind would
-    /// refuse every later `open` forever.
-    pub fn clear_pending(&self) {
-        self.lock().pending = None;
+// The one exchange an invite authorises. Dropping it frees the window on
+// every way out, a cancelled connection included.
+struct Serving<'a> {
+    window: &'a LinkInviteState,
+    invite: Invite,
+}
+
+impl Drop for Serving<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.window.lock();
+        inner.serving = false;
+        inner.pending = None;
     }
 }
 
@@ -266,8 +355,8 @@ impl LinkStreamService for LinkService {
             // invite id is refused here, before verification or a person
             // is ever reached, and the window belonging to a live exchange
             // is never disturbed by a reply naming a different one.
-            let invite = match self.invites.take_if(reply.invite_id()) {
-                Some(invite) => invite,
+            let serving = match self.invites.serve_one(reply.invite_id()) {
+                Some(serving) => serving,
                 None => return Err(LinkExchangeError::UnknownInvite),
             };
 
@@ -294,15 +383,15 @@ impl LinkStreamService for LinkService {
                     // Parked before announced: an answer may arrive during
                     // the announce call itself, and the window's lock is
                     // never held while it runs.
-                    let receiver = invites_for_decide.park(dto.clone());
+                    let Some(receiver) = invites_for_decide.park(dto.clone()) else {
+                        return LinkDecision::Decline;
+                    };
                     if let Err(e) = sink.announce(&dto) {
                         eprintln!("link proposal announce failed: {e}");
                     }
                     match receiver.await {
                         Ok(decision) => decision,
-                        // The only thing that drops a parked sender
-                        // unanswered is this device going away, where no
-                        // wire is left to write to.
+                        // `close`, or this device going away.
                         Err(_) => LinkDecision::Decline,
                     }
                 }
@@ -310,20 +399,23 @@ impl LinkStreamService for LinkService {
 
             let registry = self.parts.registry.clone();
             let secrets = self.parts.secrets.clone();
+            let invites_for_record = self.invites.clone();
             let record = move |link: Link, secret: LinkSecret| -> Result<(), String> {
                 let registry = registry?;
                 let secrets = secrets?;
-                registry
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .add(link, &secret, secrets.as_ref())
-                    .map_err(|e| e.to_string())
+                invites_for_record.unless_closed(|| {
+                    registry
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .add(link, &secret, secrets.as_ref())
+                        .map_err(|e| e.to_string())
+                })
             };
 
-            let outcome = serve_link_reply(
+            serve_link_reply(
                 send,
                 InviterParams {
-                    invite: &invite,
+                    invite: &serving.invite,
                     reply,
                     authenticated_peer,
                     max_frame_size,
@@ -333,10 +425,7 @@ impl LinkStreamService for LinkService {
                 decide,
                 record,
             )
-            .await;
-
-            self.invites.clear_pending();
-            outcome
+            .await
         })
     }
 }

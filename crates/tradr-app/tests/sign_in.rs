@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use common::{
     AUD, CountingFetch, ISS, JWKS_URI, KID, NOW, OWN_SUB, STALENESS_LIMIT_SECS, clock_at, identity,
-    impostor_key, profile, published_key, token, token_with_email,
+    impostor_key, profile, published_key, token, token_from_issuer, token_with_email,
 };
 use tradr_app::peer_trust::PeerTrust;
 #[cfg(not(target_os = "android"))]
@@ -198,6 +198,23 @@ async fn a_token_bound_to_another_devices_keys_leaves_this_device_signed_out() {
     let refusal = complete(&state, &trust, &device, &id_token).await;
 
     assert!(refusal.is_err(), "got {refusal:?}");
+    assert_eq!(state.id_token(), None);
+}
+
+// The provider's other spelling of itself is a different account to every
+// peer, which compares issuers exactly.
+#[tokio::test]
+async fn a_token_naming_another_issuer_leaves_the_device_signed_out() {
+    let device = this_device();
+    let state = SignInState::empty();
+    let trust = trust_over(CountingFetch::serving(&[published_key(KID)]));
+    let id_token = token_from_issuer("accounts.google.com", OWN_SUB, &device, NOW);
+
+    complete(&state, &trust, &device, &id_token)
+        .await
+        .expect_err("not the issuer this profile names");
+
+    assert_eq!(state.own_account(), None);
     assert_eq!(state.id_token(), None);
 }
 

@@ -2,7 +2,7 @@
 //! The real sender talks to the real listener over a channel that can die at any byte.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,16 +11,16 @@ use tradr_app::browse_access::BrowseAccess;
 use tradr_app::capabilities::LocalCapabilities;
 use tradr_app::inbound_transfers::InboundTransfers;
 use tradr_app::listener::{
-    ChannelFailure, ListenerParams, build_key_binding, handle_channel_with_inbound,
+    ChannelFailure, ListenerError, ListenerParams, build_key_binding, handle_channel_with_inbound,
     listen_for_transfers,
 };
 use tradr_app::peer_trust::OwnAttestation;
 use tradr_app::send::{execute_send_files_with_progress, resolve_send_items};
 use tradr_app::unfinished_sends::UnfinishedSends;
 use tradr_core::{
-    BoxFuture, Capabilities, DeviceId, Incoming, KeyStore, PublicIdentity,
+    BoxFuture, Capabilities, Clock, DeviceId, Incoming, KeyStore, Monotonic, PublicIdentity,
     REFERENCE_CHUNK_SIZE_BYTES, RecvStream, RelPath, RootId, SecureChannel, SendStream,
-    TransportError, TransportId, TrustTier, VersionRange,
+    TransportError, TransportId, TrustTier, UnixTime, VersionRange,
 };
 use tradr_identity::{OsRng, SoftwareKeyStore, SystemClock};
 use tradr_integrity::BaoVerifier;
@@ -296,6 +296,8 @@ struct Pair {
     receiver: Device,
     unfinished: UnfinishedSends,
     inbound: InboundTransfers,
+    access: Arc<BrowseAccess>,
+    link_removed_while_verifying: AtomicBool,
 }
 
 impl Pair {
@@ -305,6 +307,8 @@ impl Pair {
             receiver: Device::new(receiver_root()),
             unfinished: UnfinishedSends::default(),
             inbound: InboundTransfers::default(),
+            access: Arc::new(BrowseAccess::new()),
+            link_removed_while_verifying: AtomicBool::new(false),
         }
     }
 
@@ -347,7 +351,7 @@ impl Pair {
             .expect("key binding"),
             our_versions: VersionRange::new(1, 1).expect("versions"),
             our_capabilities: Arc::new(LocalCapabilities::new(Capabilities::empty())),
-            browse_access: Arc::new(BrowseAccess::new()),
+            browse_access: self.access.clone(),
             known_devices: None,
         }
     }
@@ -394,7 +398,12 @@ impl Pair {
             &OsRng,
             &SystemClock,
             &BaoVerifier,
-            |_| async { Ok(TrustTier::SameAccount) },
+            |_| async {
+                if self.link_removed_while_verifying.load(Ordering::SeqCst) {
+                    self.access.revoke_all();
+                }
+                Ok(TrustTier::SameAccount)
+            },
             None,
             None,
             &self.inbound,
@@ -747,4 +756,67 @@ async fn arrivals_across(death: Death) {
     let mut arrived = arrived.into_inner().unwrap();
     arrived.sort();
     assert_eq!(arrived, files);
+}
+
+#[tokio::test]
+async fn a_peer_verified_before_a_link_was_removed_cannot_send_after_it() {
+    let pair = Pair::new();
+    std::fs::write(pair.sender.path("a.txt"), content(100, 16)).expect("write");
+    pair.link_removed_while_verifying
+        .store(true, Ordering::SeqCst);
+    let refused = pair.attempt(Link::healthy(), &["a.txt"]).await;
+    assert!(refused.sent.is_err());
+    let failure = refused.received.expect_err("refused");
+    assert!(matches!(failure.error, ListenerError::AccessChanged));
+    assert!(pair.receiver.names().is_empty());
+
+    pair.link_removed_while_verifying
+        .store(false, Ordering::SeqCst);
+    let again = pair.attempt(Link::healthy(), &["a.txt"]).await;
+    assert!(again.sent.is_ok(), "{:?}", again.sent);
+}
+
+struct At(i64);
+
+impl Clock for At {
+    fn now(&self) -> UnixTime {
+        UnixTime::from_secs(self.0)
+    }
+    fn monotonic_now(&self) -> Monotonic {
+        SystemClock.monotonic_now()
+    }
+}
+
+#[tokio::test]
+async fn a_listener_running_longer_than_a_key_binding_lasts_still_receives() {
+    let pair = Pair::new();
+    std::fs::write(pair.sender.path("a.txt"), content(100, 17)).expect("write");
+    let mut params = pair.params();
+    params.our_key_binding =
+        build_key_binding(&pair.receiver.keys, &pair.receiver.identity, &At(0)).expect("binding");
+
+    let (channels, incoming) = mpsc::channel(1);
+    let mut incoming = Accepting(incoming);
+    let listening = listen_for_transfers(
+        &mut incoming,
+        &pair.receiver.vfs,
+        params,
+        &pair.receiver.keys,
+        &OsRng,
+        &SystemClock,
+        &BaoVerifier,
+        |_| async { Ok(TrustTier::SameAccount) },
+        None,
+        None,
+        None,
+    );
+    let sending = async {
+        let (near, far) = pair.connect(&Link::healthy());
+        channels.send(Box::new(far)).await.expect("listening");
+        drop(channels);
+        pair.send(near, &["a.txt"]).await.0
+    };
+    let (listened, sent) = tokio::join!(listening, sending);
+    listened.expect("listener ends cleanly");
+    assert_eq!(sent.expect("sent"), ["a.txt"]);
 }

@@ -22,6 +22,7 @@ use crate::link_registry::LinkRegistryState;
 use crate::own_name::OwnDisplayName;
 use crate::peer_trust::PeerTrustState;
 use tradr_app::attestation::FUTURE_SKEW_LIMIT_SECS;
+use tradr_app::browse_access::BrowseAccess;
 use tradr_app::link_exchange::{
     LinkAttestationRequest, LinkDecision, LinkExchangeError, LinkOutcome, ReplierParams,
     send_link_reply,
@@ -84,6 +85,10 @@ pub struct ReplierDeps<'a> {
     pub registry: Arc<std::sync::Mutex<LinkRegistry>>,
     /// The secret store used to persist the Link Secret.
     pub secrets: Arc<dyn SecretStore + Send + Sync>,
+    /// The invite window, which knows whether this device changed accounts.
+    pub invites: Arc<LinkInviteState>,
+    /// The window's generation from before the token was read.
+    pub generation: u64,
 }
 
 /// Opens a fresh link invite window on this device and returns the encoded blob and fingerprint.
@@ -95,6 +100,7 @@ pub fn open_link_invite(
     own_name: State<'_, OwnDisplayName>,
 ) -> Result<LinkInviteDto, String> {
     let identity = identity_state.public_identity()?;
+    let generation = invites.generation();
     let token = sign_in_state
         .id_token()
         .ok_or_else(|| "sign in on this device before showing an invite".to_string())?;
@@ -116,7 +122,9 @@ pub fn open_link_invite(
         .map(|word| word.to_string())
         .collect();
 
-    invites.open(invite).map_err(|e| e.to_string())?;
+    invites
+        .open(generation, invite)
+        .map_err(|e| e.to_string())?;
 
     Ok(LinkInviteDto { blob, fingerprint })
 }
@@ -212,12 +220,15 @@ pub async fn execute_send_link_reply(
 
     let registry = deps.registry.clone();
     let secrets = deps.secrets.clone();
+    let (invites, generation) = (deps.invites.clone(), deps.generation);
     let record = move |link: Link, secret: LinkSecret| -> Result<(), String> {
-        registry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .add(link, &secret, secrets.as_ref())
-            .map_err(|e| e.to_string())
+        invites.record_since(generation, || {
+            registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .add(link, &secret, secrets.as_ref())
+                .map_err(|e| e.to_string())
+        })
     };
 
     send_link_reply(
@@ -246,6 +257,7 @@ pub async fn reply_to_link_invite(
     peer_list: State<'_, Arc<tokio::sync::Mutex<PeerList>>>,
     transports: State<'_, Arc<TransportSet>>,
     own_name: State<'_, OwnDisplayName>,
+    invites: State<'_, Arc<LinkInviteState>>,
 ) -> Result<LinkReplyDto, String> {
     let invite = invite_from_blob(&blob).map_err(|e| e.to_string())?;
 
@@ -277,6 +289,7 @@ pub async fn reply_to_link_invite(
         .map_err(|e| format!("failed to connect to peer at {}: {e}", candidate.address()))?;
 
     let our_identity = identity_state.public_identity()?;
+    let generation = invites.generation();
     let our_attestation_token = sign_in_state
         .id_token()
         .ok_or_else(|| "sign in on this device before replying to an invite".to_string())?;
@@ -292,6 +305,8 @@ pub async fn reply_to_link_invite(
         trust,
         registry,
         secrets,
+        invites: invites.inner().clone(),
+        generation,
     };
 
     let outcome = execute_send_link_reply(channel.as_ref(), deps, &SystemClock, &OsRng)
@@ -326,19 +341,25 @@ pub async fn reply_to_link_invite(
     })
 }
 
-/// Answers the pending link proposal with an approval.
+/// Approves the pending proposal carrying `link_id`, the one on screen.
 #[tauri::command]
-pub fn approve_link(invites: State<'_, Arc<LinkInviteState>>) -> Result<(), String> {
+pub fn approve_link(
+    link_id: String,
+    invites: State<'_, Arc<LinkInviteState>>,
+) -> Result<(), String> {
     invites
-        .answer(LinkDecision::Approve)
+        .answer(&link_id, LinkDecision::Approve)
         .map_err(|e| e.to_string())
 }
 
-/// Answers the pending link proposal with a decline.
+/// Declines the pending proposal carrying `link_id`.
 #[tauri::command]
-pub fn decline_link(invites: State<'_, Arc<LinkInviteState>>) -> Result<(), String> {
+pub fn decline_link(
+    link_id: String,
+    invites: State<'_, Arc<LinkInviteState>>,
+) -> Result<(), String> {
     invites
-        .answer(LinkDecision::Decline)
+        .answer(&link_id, LinkDecision::Decline)
         .map_err(|e| e.to_string())
 }
 
@@ -399,6 +420,7 @@ pub fn remove_link(
     link_id: String,
     link_registry: State<'_, LinkRegistryState>,
     identity_state: State<'_, IdentityState>,
+    access: State<'_, Arc<BrowseAccess>>,
 ) -> Result<(), String> {
     let id = link_id
         .parse::<LinkId>()
@@ -409,7 +431,9 @@ pub fn remove_link(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(&id, secrets.as_ref())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    access.revoke_all();
+    Ok(())
 }
 
 /// Sets whether the Link carrying `link_id` is granted full access
@@ -419,6 +443,7 @@ pub fn set_link_full_access(
     link_id: String,
     allowed: bool,
     link_registry: State<'_, LinkRegistryState>,
+    access: State<'_, Arc<BrowseAccess>>,
 ) -> Result<(), String> {
     let id = link_id
         .parse::<LinkId>()
@@ -428,7 +453,9 @@ pub fn set_link_full_access(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .set_full_access(&id, allowed)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    access.revoke_all();
+    Ok(())
 }
 
 #[cfg(test)]

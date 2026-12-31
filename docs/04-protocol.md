@@ -122,13 +122,13 @@ U+200E and U+200F are allowed. The joined path is re-checked against the destina
 
 ## Browse plane
 
-Every request is authorized by the access decision at classification ([ADR-0024](adr/0024-one-folder-per-device-full-access.md): `SameAccount`, or `Linked` with `full_access`).
+Every request is authorized by the access decision at classification ([ADR-0024](adr/0024-one-folder-per-device-full-access.md): `SameAccount`, or `Linked` with `full_access`), and again before each request, so a revoked grant ends the stream with `NO_ACCESS`. A request whose path is over 4096 bytes or inside the staging area is refused.
 
 | Request | Response |
 |---|---|
-| `ListDir{path, cursor, limit=500}` | `DirListing{entries, next_cursor}` |
+| `ListDir{path, cursor, limit}` (0 means 500; at most 2000) | `DirListing{entries, next_cursor}` |
 | `Stat` | `StatResult` |
-| `ReadFile{path, offset, length}` | `ReadFileBegin` + raw bytes |
+| `ReadFile{path, offset, length}` | `ReadFileBegin{total_size}` + raw bytes. A whole-file read that is not exactly `total_size` long is discarded |
 | `WriteFile{path, size, mode}` | bytes follow, written under `.tradr-partial`, then renamed. Modes: `CREATE_NEW`, `RENAME_IF_EXISTS`, `OVERWRITE` |
 | `Mkdir`, `Delete{recursive}`, `Rename{from,to}` | `Ack` |
 | `Watch` | `FsEvent` stream (not built) |

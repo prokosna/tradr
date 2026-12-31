@@ -337,6 +337,8 @@ where
     let entries = dir_listing
         .entries
         .into_iter()
+        // Any other name could not be asked for, and might not read as what it is.
+        .filter(|entry| RelPath::new(&entry.name).is_ok_and(|name| name.components().count() == 1))
         .map(|entry| FileEntryDto {
             name: entry.name,
             kind: match entry.kind {
@@ -691,8 +693,13 @@ where
     )
     .await?;
 
-    let _read_file_begin = tradr_proto::browse::decode_read_file_begin_frame(&resp_frame)
-        .map_err(|e| format!("failed to decode ReadFileBegin frame: {e}"))?;
+    let announced = tradr_proto::browse::decode_read_file_begin_frame(&resp_frame)
+        .map_err(|e| format!("failed to decode ReadFileBegin frame: {e}"))?
+        .total_size;
+
+    // The name is the other device's, which may allow what this one must not create.
+    let dest = tradr_vfs::sanitize_destination_path(dest.as_str())
+        .map_err(|e| format!("the file's name cannot be used here: {e}"))?;
 
     // Written under `.tradr-partial` and moved into place only when whole, so
     // an interrupted download never leaves a partial file under a real name.
@@ -702,7 +709,14 @@ where
     vfs.create_dir(root, &staging_dir)
         .await
         .map_err(|e| format!("failed to create the staging directory: {e}"))?;
-    let received = receive_into(vfs, root, &staging_file, session.browse_recv.as_mut()).await;
+    let received = receive_into(
+        vfs,
+        root,
+        &staging_file,
+        session.browse_recv.as_mut(),
+        announced,
+    )
+    .await;
     let placed = match received {
         Ok(()) => place_download(vfs, root, &staging_file, &dest).await,
         Err(e) => Err(e),
@@ -721,12 +735,14 @@ where
 
 const MAX_PLACEMENT_ATTEMPTS: usize = 32;
 
-// Streams the rest of `recv` into `file`, returning only once it is synced.
+// Streams the rest of `recv` into `file`, returning only once it is synced. A
+// stream that is not exactly `announced` bytes long is an error, not a file.
 async fn receive_into(
     vfs: &NativeVfs,
     root: RootId,
     file: &RelPath,
     recv: &mut dyn tradr_core::RecvStream,
+    announced: u64,
 ) -> Result<(), String> {
     let mut writer = vfs
         .open_write(root, file)
@@ -742,11 +758,19 @@ async fn receive_into(
         if n == 0 {
             break;
         }
+        if n as u64 > announced - written {
+            return Err(format!("the file is longer than its {announced} bytes"));
+        }
         writer
             .write_at(written, &read_buf[..n])
             .await
             .map_err(|e| format!("error writing to staging file: {e}"))?;
         written += n as u64;
+    }
+    if written < announced {
+        return Err(format!(
+            "the file ended after {written} of {announced} bytes"
+        ));
     }
     writer
         .sync()
@@ -821,5 +845,22 @@ mod tests {
         assert!(msg.contains(&format!("frame oversized: {announced} > {max}")));
         // Distinguishes prefix refusal from decoder-side refusal after payload read.
         assert_eq!(stream.read_count(), 1);
+    }
+
+    // A peer that announces a little must not be able to fill the disk.
+    #[tokio::test]
+    async fn a_download_longer_than_announced_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vfs = NativeVfs::new();
+        let root = RootId::new(1);
+        vfs.register_root(root, dir.path().to_path_buf(), false)
+            .expect("register root");
+        let file = RelPath::new("staged").expect("rel path");
+
+        for (announced, whole) in [(4, true), (3, false)] {
+            let mut recv = CountingRecvStream::new(b"four".to_vec());
+            let received = receive_into(&vfs, root, &file, &mut recv, announced).await;
+            assert_eq!(received.is_ok(), whole, "{announced}: {received:?}");
+        }
     }
 }

@@ -4,6 +4,10 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { hashSessionToken } from "./crypto.js";
 
+export const CHALLENGE_TTL_MS = 60_000;
+// Anyone who can reach the port may ask for a challenge, so what they leave behind is bounded.
+export const MAX_CHALLENGES = 10_000;
+
 export function initDatabase(db: DatabaseSync): { accountSalt: string } {
 	db.exec("PRAGMA foreign_keys = ON;");
 
@@ -33,6 +37,7 @@ export function initDatabase(db: DatabaseSync): { accountSalt: string } {
 			nonce TEXT PRIMARY KEY,
 			created_at INTEGER NOT NULL
 		);
+		CREATE INDEX IF NOT EXISTS idx_challenges_created ON challenges(created_at);
 
 		CREATE TABLE IF NOT EXISTS sessions (
 			token_hash TEXT PRIMARY KEY,
@@ -78,6 +83,15 @@ export function createChallenge(
 	nonce: string,
 	now: number,
 ): void {
+	db.prepare("DELETE FROM challenges WHERE created_at < ?").run(
+		now - CHALLENGE_TTL_MS,
+	);
+	db.prepare(`
+		DELETE FROM challenges WHERE nonce IN (
+			SELECT nonce FROM challenges ORDER BY created_at DESC, rowid DESC
+			LIMIT -1 OFFSET ?
+		)
+	`).run(MAX_CHALLENGES - 1);
 	db.prepare("INSERT INTO challenges (nonce, created_at) VALUES (?, ?)").run(
 		nonce.toLowerCase(),
 		now,
@@ -146,6 +160,7 @@ export function upsertDevice(
 	}
 }
 
+// Replaces every earlier session of the device, so registering again is how a leaked one ends.
 export function createSession(
 	db: DatabaseSync,
 	tokenHash: string,
@@ -153,6 +168,7 @@ export function createSession(
 	now: number,
 	expiresAt: number,
 ): void {
+	db.prepare("DELETE FROM sessions WHERE device_id = ?").run(deviceId);
 	db.prepare(
 		"INSERT INTO sessions (token_hash, device_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
 	).run(tokenHash, deviceId, now, expiresAt);
@@ -392,10 +408,24 @@ export function sweepDeliveries(
 		);
 	}
 
+	db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(now);
+
 	const thirtyDaysAgo = now - 30 * 24 * 60 * 60 * 1000;
 	db.prepare(`
 		DELETE FROM deliveries
 		WHERE (collected_at IS NOT NULL AND collected_at <= ?)
 		   OR (expired_at IS NOT NULL AND expired_at <= ?)
 	`).run(thirtyDaysAgo, thirtyDaysAgo);
+}
+
+// A body whose upload the process did not live to finish has no row, so no sweep by row finds it.
+// Only for start-up: an upload in progress looks the same.
+export function removeOrphanFiles(db: DatabaseSync, dataDir: string): void {
+	const deliveriesDir = path.join(dataDir, "deliveries");
+	const known = db.prepare("SELECT 1 FROM deliveries WHERE id = ?");
+	for (const name of fs.readdirSync(deliveriesDir)) {
+		if (/^[0-9a-f]{32}$/.test(name) && known.get(name) === undefined) {
+			fs.rmSync(path.join(deliveriesDir, name), { force: true });
+		}
+	}
 }

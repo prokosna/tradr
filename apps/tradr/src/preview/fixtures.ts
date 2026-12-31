@@ -14,12 +14,16 @@ import type {
 	LinkReplyDto,
 	PeerInfo,
 	ReceivedRow,
+	SharedFilePayload,
 	ShareInfo,
 	SignInOutcome,
 	StaticPeerInfo,
 	TransferProgressPayload,
 	VerifiedPeer,
 } from "../types.js";
+
+// What other apps shared and the UI has not asked for yet.
+export const fixtureSharedFiles: SharedFilePayload[] = [];
 
 export const fixtureReceivedFilesPayload: FilesReceivedPayload = {
 	device_id: "dev-pixel-8",
@@ -265,6 +269,7 @@ export const fixtureConfiguredBrokrStatus: BrokrStatusDto = {
 	url: "http://brokr.local:8080",
 	last_pass: 1727654400,
 	delivered: 1,
+	refused: 0,
 	last_error: null,
 };
 
@@ -273,6 +278,7 @@ export const fixtureUnconfiguredBrokrStatus: BrokrStatusDto = {
 	url: null,
 	last_pass: null,
 	delivered: 0,
+	refused: 0,
 	last_error: null,
 };
 
@@ -468,6 +474,7 @@ export const fixtureCommands: Record<
 			adoptedId: null,
 		},
 	],
+	"plugin:tradr|take_shared_files": () => fixtureSharedFiles.splice(0),
 	"plugin:tradr|pick_shared_files": () => [
 		{
 			name: "report-2026.pdf",
@@ -508,6 +515,7 @@ export const fixtureCommands: Record<
 			url: args?.url ?? "http://brokr.local:8080",
 			last_pass: null,
 			delivered: 0,
+			refused: 0,
 			last_error: null,
 		};
 	},
@@ -516,6 +524,7 @@ export const fixtureCommands: Record<
 		url: "http://brokr.local:8080",
 		last_pass: null,
 		delivered: 0,
+		refused: 0,
 		last_error: null,
 	}),
 	"plugin:tradr|brokr_link": () =>

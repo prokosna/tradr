@@ -19,13 +19,10 @@ mod android_fd;
 mod attestation;
 pub mod brokr_commands;
 pub mod commands;
-pub mod desktop;
 mod identity;
 pub mod lifecycle;
 pub mod link_commands;
 pub mod link_registry;
-#[cfg(target_os = "android")]
-pub mod mobile;
 pub mod own_name;
 mod paths;
 pub mod peer_trust;
@@ -68,13 +65,9 @@ pub fn init<R: Runtime>(
             commands::add_static_peer,
             commands::remove_static_peer,
             commands::list_static_peers,
-            commands::publish_sharing_shortcuts,
-            commands::pick_share_root,
             commands::pick_files_to_send,
-            commands::request_permissions,
-            commands::check_permissions,
+            commands::take_shared_files,
             commands::receive_service_status,
-            commands::show_incoming_transfer_notification,
             link_commands::open_link_invite,
             link_commands::reply_to_link_invite,
             link_commands::approve_link,
@@ -103,12 +96,14 @@ pub fn init<R: Runtime>(
             brokr_commands::list_deliveries,
         ])
         .setup(move |app, _api| {
+            let shared = Arc::new(tradr_app::share::SharedFiles::default());
+            app.manage(shared.clone());
             #[cfg(target_os = "android")]
             let adopted = Arc::new(tradr_app::adopted::AdoptedFiles::new());
             #[cfg(target_os = "android")]
             app.manage(adopted.clone());
             #[cfg(target_os = "android")]
-            let handle = android::demonstrate_bidirectional_calls(_api, adopted)?;
+            let handle = android::demonstrate_bidirectional_calls(_api, adopted, shared)?;
 
             let identity_state = identity::init_identity_state(app);
             let sign_in_state = Arc::new(SignInState::empty());

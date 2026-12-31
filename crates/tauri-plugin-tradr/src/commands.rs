@@ -27,8 +27,8 @@ use tradr_app::browse::{
 use tradr_app::capabilities::LocalCapabilities;
 use tradr_app::known_store::{KnownDeviceRecorder, KnownDevicesStore};
 use tradr_app::peers::{
-    PeerInfo, StaticPeerInfo, connect_and_pin, drain_peer_sources, peer_info, recheck_mdns_peers,
-    resolve_peer,
+    PeerInfo, StaticPeerInfo, connect_to_peer, drain_peer_sources, peer_info, pin_once_verified,
+    recheck_mdns_peers, resolve_peer,
 };
 use tradr_app::send::{execute_send_files_with_progress, resolve_send_items};
 use tradr_app::share::SharedFilePayload;
@@ -204,63 +204,63 @@ pub async fn send_files<R: tauri::Runtime>(
         }
     };
 
-    let send_result =
-        async {
-            let resolved = {
+    let send_result = async {
+        let resolved = {
+            let list = peer_list.lock().await;
+            let registry = static_peer_registry.lock().await;
+            resolve_peer(&peer_id, &list, &registry, transports.as_ref())?
+        };
+        let (channel, pending_pin) = match connect_to_peer(transports.as_ref(), resolved).await {
+            Ok(dialled) => dialled,
+            Err(dial_err) => {
                 let list = peer_list.lock().await;
-                let registry = static_peer_registry.lock().await;
-                resolve_peer(&peer_id, &list, &registry, transports.as_ref())?
-            };
-            let channel =
-                match connect_and_pin(transports.as_ref(), static_peer_registry.inner(), resolved)
-                    .await
-                {
-                    Ok(channel) => channel,
-                    Err(dial_err) => {
-                        let list = peer_list.lock().await;
-                        if let Err(e) = recheck_mdns_peers(&list, Some(&peer_id), &|key| {
-                            mdns_recheck.recheck(key).map_err(|err| err.to_string())
-                        }) {
-                            eprintln!("failed to recheck peer {peer_id}: {e}");
-                        }
-                        return Err(dial_err);
-                    }
-                };
+                if let Err(e) = recheck_mdns_peers(&list, Some(&peer_id), &|key| {
+                    mdns_recheck.recheck(key).map_err(|err| err.to_string())
+                }) {
+                    eprintln!("failed to recheck peer {peer_id}: {e}");
+                }
+                return Err(dial_err);
+            }
+        };
 
-            let public_identity = identity_state.public_identity()?;
-            let key_store = identity_state.key_store()?;
-            let attestation_token = sign_in_state
-                .id_token()
-                .ok_or_else(|| "sign in before sending files".to_string())?;
-            let verify_attestation = peer_verifier(
+        let public_identity = identity_state.public_identity()?;
+        let key_store = identity_state.key_store()?;
+        let attestation_token = sign_in_state
+            .id_token()
+            .ok_or_else(|| "sign in before sending files".to_string())?;
+        let verify_attestation = pin_once_verified(
+            static_peer_registry.inner(),
+            pending_pin,
+            peer_verifier(
                 peer_trust_state.peer_trust()?,
                 sign_in_state.inner().clone(),
                 link_registry.registry()?,
                 Arc::new(SystemClock),
-            );
+            ),
+        );
 
-            let app_handle = app.clone();
-            execute_send_files_with_progress(
-                channel.as_ref(),
-                vfs.as_ref(),
-                &items,
-                &public_identity,
-                key_store.as_ref(),
-                attestation_token,
-                capabilities.get(),
-                Some(known_devices.inner().as_ref() as &dyn KnownDeviceRecorder),
-                unfinished_sends.inner(),
-                verify_attestation,
-                move |progress| {
-                    use tauri::Emitter;
-                    if let Err(e) = app_handle.emit("transfer-progress", &progress) {
-                        eprintln!("emit transfer-progress event failed: {e}");
-                    }
-                },
-            )
-            .await
-        }
-        .await;
+        let app_handle = app.clone();
+        execute_send_files_with_progress(
+            channel.as_ref(),
+            vfs.as_ref(),
+            &items,
+            &public_identity,
+            key_store.as_ref(),
+            attestation_token,
+            capabilities.get(),
+            Some(known_devices.inner().as_ref() as &dyn KnownDeviceRecorder),
+            unfinished_sends.inner(),
+            verify_attestation,
+            move |progress| {
+                use tauri::Emitter;
+                if let Err(e) = app_handle.emit("transfer-progress", &progress) {
+                    eprintln!("emit transfer-progress event failed: {e}");
+                }
+            },
+        )
+        .await
+    }
+    .await;
 
     #[cfg(target_os = "android")]
     if let Some((adopted, ids)) = adopted_ctx {
@@ -303,7 +303,7 @@ async fn prepare_browse<'a>(
     (
         Box<dyn SecureChannel>,
         BrowseAuth<'a>,
-        impl FnOnce(AttestationRequest) -> BoxFuture<'static, Result<TrustTier, String>>,
+        impl FnOnce(AttestationRequest) -> BoxFuture<'a, Result<TrustTier, String>>,
     ),
     String,
 > {
@@ -320,7 +320,7 @@ async fn prepare_browse<'a>(
         let registry = ctx.static_peer_registry.lock().await;
         resolve_peer(peer_id, &list, &registry, ctx.transports)?
     };
-    let channel = connect_and_pin(ctx.transports, ctx.static_peer_registry, resolved).await?;
+    let (channel, pending_pin) = connect_to_peer(ctx.transports, resolved).await?;
 
     let attestation_token = ctx
         .sign_in_state
@@ -333,11 +333,15 @@ async fn prepare_browse<'a>(
         capabilities: ctx.capabilities.get(),
         known_devices: Some(ctx.known_devices),
     };
-    let verify_attestation = peer_verifier(
-        ctx.peer_trust_state.peer_trust()?,
-        ctx.sign_in_state.clone(),
-        ctx.link_registry.registry()?,
-        Arc::new(SystemClock),
+    let verify_attestation = pin_once_verified(
+        ctx.static_peer_registry,
+        pending_pin,
+        peer_verifier(
+            ctx.peer_trust_state.peer_trust()?,
+            ctx.sign_in_state.clone(),
+            ctx.link_registry.registry()?,
+            Arc::new(SystemClock),
+        ),
     );
 
     Ok((channel, auth, verify_attestation))
@@ -780,49 +784,6 @@ pub async fn rename_peer_entry(
     .await
 }
 
-/// Publishes dynamic sharing shortcuts to the platform share sheet.
-#[tauri::command]
-pub async fn publish_sharing_shortcuts<R: tauri::Runtime>(
-    #[allow(unused_variables)] app: tauri::AppHandle<R>,
-    #[allow(unused_variables)] peers: Vec<tradr_app::share::PeerShortcut>,
-) -> Result<(), String> {
-    if peers.is_empty() {
-        return Ok(());
-    }
-
-    #[cfg(target_os = "android")]
-    {
-        use tauri::Manager;
-        if let Some(handle_state) = app.try_state::<crate::android::AndroidPluginHandle<R>>() {
-            crate::android::publish_sharing_shortcuts(&handle_state.0, peers)?;
-        }
-    }
-
-    Ok(())
-}
-
-/// Launches the platform directory picker to choose a share root.
-///
-/// On Android, this delegates to SAF `ACTION_OPEN_DOCUMENT_TREE`, requests persistable permissions,
-/// and returns the `content://` URI string. If cancelled, returns `None`.
-#[tauri::command]
-pub async fn pick_share_root<R: tauri::Runtime>(
-    #[allow(unused_variables)] app: tauri::AppHandle<R>,
-) -> Result<Option<String>, String> {
-    #[cfg(target_os = "android")]
-    {
-        use tauri::Manager;
-        let handle_state = app
-            .try_state::<crate::android::AndroidPluginHandle<R>>()
-            .ok_or_else(|| "android plugin handle not found".to_string())?;
-        crate::android::pick_share_root(&handle_state.0).await
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        Ok(None)
-    }
-}
-
 /// Launches the platform document picker on Android, or returns None on desktop.
 #[tauri::command]
 pub async fn pick_files_to_send<R: tauri::Runtime>(
@@ -846,50 +807,12 @@ pub async fn pick_files_to_send<R: tauri::Runtime>(
     }
 }
 
-/// Permission response mapping alias or name to granted state.
-pub type PermissionResponse = std::collections::HashMap<String, PermissionState>;
-
-/// Request argument specifying which permissions to request.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RequestPermissionsArgs {
-    /// Optional list of permission names or aliases to request.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub permissions: Option<Vec<String>>,
-}
-
-/// State of a requested permission.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum PermissionState {
-    /// Permission is granted.
-    Granted,
-    /// Permission is denied.
-    Denied,
-    /// Permission needs to be prompted.
-    Prompt,
-    /// Permission prompt with rationale explanation.
-    PromptWithRationale,
-}
-
-/// Requests specified permissions or all plugin permissions on mobile, or returns granted on desktop.
+/// Hands the front end the files other apps shared since it last asked.
 #[tauri::command]
-pub async fn request_permissions<R: tauri::Runtime>(
-    #[allow(unused_variables)] app: tauri::AppHandle<R>,
-    permissions: Option<Vec<String>>,
-) -> Result<PermissionResponse, String> {
-    #[cfg(target_os = "android")]
-    {
-        use tauri::Manager;
-        let handle_state = app
-            .try_state::<crate::android::AndroidPluginHandle<R>>()
-            .ok_or_else(|| "android plugin handle not found".to_string())?;
-        crate::mobile::request_permissions(&handle_state.0, permissions).await
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        crate::desktop::request_permissions(permissions).await
-    }
+pub fn take_shared_files(
+    shared: tauri::State<'_, Arc<tradr_app::share::SharedFiles>>,
+) -> Vec<SharedFilePayload> {
+    shared.take()
 }
 
 /// Whether the Android receive service is keeping this process alive, and why not.
@@ -920,62 +843,5 @@ pub async fn receive_service_status<R: tauri::Runtime>(
     #[cfg(not(target_os = "android"))]
     {
         Ok(None)
-    }
-}
-
-/// Checks current status of plugin permissions without prompting the user.
-#[tauri::command]
-pub async fn check_permissions<R: tauri::Runtime>(
-    #[allow(unused_variables)] app: tauri::AppHandle<R>,
-) -> Result<PermissionResponse, String> {
-    #[cfg(target_os = "android")]
-    {
-        use tauri::Manager;
-        let handle_state = app
-            .try_state::<crate::android::AndroidPluginHandle<R>>()
-            .ok_or_else(|| "android plugin handle not found".to_string())?;
-        crate::mobile::check_permissions(&handle_state.0).await
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        crate::desktop::check_permissions().await
-    }
-}
-
-/// Request argument for triggering an incoming transfer notification.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ShowIncomingTransferNotificationArgs {
-    /// Optional transfer session identifier.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transfer_id: Option<String>,
-    /// Optional display name of the sending peer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sender_name: Option<String>,
-}
-
-/// Triggers an incoming transfer notification with Accept and Decline actions on supported platforms.
-#[tauri::command]
-pub async fn show_incoming_transfer_notification<R: tauri::Runtime>(
-    #[allow(unused_variables)] app: tauri::AppHandle<R>,
-    transfer_id: Option<String>,
-    sender_name: Option<String>,
-) -> Result<(), String> {
-    #[cfg(target_os = "android")]
-    {
-        use tauri::Manager;
-        let handle_state = app
-            .try_state::<crate::android::AndroidPluginHandle<R>>()
-            .ok_or_else(|| "android plugin handle not found".to_string())?;
-        crate::android::show_incoming_transfer_notification(
-            &handle_state.0,
-            transfer_id,
-            sender_name,
-        )
-        .await
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        crate::desktop::show_incoming_transfer_notification(transfer_id, sender_name).await
     }
 }

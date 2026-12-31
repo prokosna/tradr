@@ -13,7 +13,9 @@ use tradr_core::{
     LinkDecline, LinkDeclineReason, LinkId, LinkReply, LinkSecret, PublicIdentity, PublicKeyPoint,
     RecvStream, Rng, RngError, SendStream, TransportError, UnixTime,
 };
-use tradr_identity::{AccountId, Link, derive_link_id, derive_link_secret, device_fingerprint};
+use tradr_identity::{
+    AccountId, INVITE_TTL_SECS, Link, derive_link_id, derive_link_secret, device_fingerprint,
+};
 use tradr_proto::framing::{Frame, FrameDecoder, FrameError};
 use tradr_proto::link::{
     LinkFrameError, decode_link_approve_frame, decode_link_decline_frame,
@@ -458,7 +460,9 @@ where
             .as_secs()
             .saturating_add(i64::try_from(params.invite_skew_secs).unwrap_or(i64::MAX)),
     );
-    let budget = budget_secs(deadline, clock.now());
+    // `expires_at` is the inviter's word, and an honest one is never further off than this.
+    let longest = Duration::from_secs(INVITE_TTL_SECS.unsigned_abs() + 2 * params.invite_skew_secs);
+    let budget = budget_secs(deadline, clock.now()).min(longest);
     let frame = tokio::time::timeout(budget, read_one_frame(recv, params.max_frame_size))
         .await
         .map_err(|_| LinkExchangeError::InviteExpired)??;

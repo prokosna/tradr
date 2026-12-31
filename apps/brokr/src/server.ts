@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { finished } from "node:stream/promises";
 import fastify, { type FastifyInstance } from "fastify";
 import {
 	constantTimeEqual,
@@ -14,6 +16,7 @@ import {
 } from "./crypto.js";
 import {
 	areDevicesRelated,
+	CHALLENGE_TTL_MS,
 	consumeChallenge,
 	createChallenge,
 	createSession,
@@ -25,10 +28,15 @@ import {
 	initDatabase,
 	insertDelivery,
 	markDeliveryCollected,
+	removeOrphanFiles,
 	resolveSession,
 	sweepDeliveries,
 	upsertDevice,
 } from "./db.js";
+
+const ENVELOPE_HEADER_BYTES = 106;
+const TAG_BYTES = 32;
+const MAX_LINK_TAGS = 1000;
 
 export interface BrokrServerConfig {
 	host?: string;
@@ -42,6 +50,17 @@ export interface BrokrServerConfig {
 	deliveryMaxBytes?: number;
 	storageMaxBytes?: number;
 	maxPendingPerSender?: number;
+}
+
+interface Reservation {
+	senderDeviceId: string;
+	recipientDeviceId: string;
+	size: number;
+}
+
+interface Refusal {
+	status: number;
+	message: string;
 }
 
 export function buildServer(config: BrokrServerConfig): FastifyInstance {
@@ -83,6 +102,7 @@ export function buildServer(config: BrokrServerConfig): FastifyInstance {
 	fs.mkdirSync(deliveriesDir, { recursive: true });
 
 	sweepDeliveries(db, dataDir, clock());
+	removeOrphanFiles(db, dataDir);
 
 	const sweepInterval = setInterval(
 		() => {
@@ -118,6 +138,156 @@ export function buildServer(config: BrokrServerConfig): FastifyInstance {
 			return null;
 		}
 		return resolveSession(db, authHeader, clock());
+	};
+
+	// Uploads accepted and not in the database yet, counted against the same limits: the
+	// database alone would let any number of them pass the check together.
+	let reservedBytes = 0;
+	const reservedCounts = new Map<string, number>();
+
+	const release = (reservation: Reservation): void => {
+		reservedBytes -= reservation.size;
+		const left = (reservedCounts.get(reservation.senderDeviceId) ?? 0) - 1;
+		if (left > 0) {
+			reservedCounts.set(reservation.senderDeviceId, left);
+		} else {
+			reservedCounts.delete(reservation.senderDeviceId);
+		}
+	};
+
+	// Checks an envelope header against the caller and the limits, and reserves its size.
+	const reserve = (
+		header: Buffer,
+		callerDeviceId: string,
+	): Reservation | Refusal => {
+		if (header.readUInt8(0) !== 1) {
+			return { status: 400, message: "Unsupported envelope version" };
+		}
+		const recipientDeviceId = header.subarray(1, 17).toString("hex");
+		const senderDeviceId = header.subarray(17, 33).toString("hex");
+		if (senderDeviceId !== callerDeviceId.toLowerCase()) {
+			return {
+				status: 400,
+				message: "Sender device ID does not match session",
+			};
+		}
+		const totalLen = header.readBigUInt64BE(98);
+		if (
+			totalLen > BigInt(deliveryMaxBytes) ||
+			totalLen < BigInt(ENVELOPE_HEADER_BYTES)
+		) {
+			return { status: 400, message: "Delivery exceeds maximum allowed size" };
+		}
+		const { allowed, recipientExists } = areDevicesRelated(
+			db,
+			senderDeviceId,
+			recipientDeviceId,
+		);
+		if (!recipientExists || !allowed) {
+			return {
+				status: 403,
+				message: "Recipient is not eligible for delivery",
+			};
+		}
+		const size = Number(totalLen);
+		if (
+			getWaitingDeliveriesTotalSize(db) + reservedBytes + size >
+			storageMaxBytes
+		) {
+			return { status: 413, message: "Storage limit exceeded" };
+		}
+		const uploading = reservedCounts.get(senderDeviceId) ?? 0;
+		if (
+			getSenderPendingCount(db, senderDeviceId) + uploading >=
+			maxPendingPerSender
+		) {
+			return { status: 429, message: "Sender pending limit reached" };
+		}
+		reservedBytes += size;
+		reservedCounts.set(senderDeviceId, uploading + 1);
+		return { senderDeviceId, recipientDeviceId, size };
+	};
+
+	// Streams one envelope to `filePath`, created only once its header is accepted. A
+	// reservation comes back still held, for the caller to release.
+	const receiveDelivery = async (
+		body: AsyncIterable<Buffer>,
+		callerDeviceId: string,
+		filePath: string,
+	): Promise<Reservation | Refusal> => {
+		let reservation: Reservation | null = null;
+		let file: fs.WriteStream | null = null;
+		let pending: Buffer[] = [];
+		let received = 0;
+		let refusal: Refusal | null = null;
+		let writeFailed = false;
+		try {
+			for await (const chunk of body) {
+				received += chunk.length;
+				pending.push(chunk);
+				if (!reservation) {
+					if (received < ENVELOPE_HEADER_BYTES) {
+						continue;
+					}
+					const checked = reserve(Buffer.concat(pending), callerDeviceId);
+					if ("status" in checked) {
+						refusal = checked;
+						break;
+					}
+					reservation = checked;
+					file = fs.createWriteStream(filePath);
+					// Without a listener, a disk that fails between two chunks ends the process.
+					file.on("error", () => {
+						writeFailed = true;
+					});
+					await once(file, "open");
+				}
+				if (received > reservation.size) {
+					refusal = { status: 400, message: "Body length exceeds total_len" };
+					break;
+				}
+				const writing = pending;
+				pending = [];
+				for (const part of writing) {
+					if (writeFailed) {
+						throw new Error("delivery file is not writable");
+					}
+					// Reading on before the disk catches up would hold the whole body in memory.
+					if (file && !file.write(part)) {
+						await once(file, "drain");
+					}
+				}
+			}
+			if (!refusal && received !== reservation?.size) {
+				refusal = {
+					status: 400,
+					message: "Body length does not match total_len",
+				};
+			}
+			if (!refusal && file) {
+				file.end();
+				// Rejects for a write that failed after the last chunk, however early it did.
+				await finished(file);
+			}
+		} catch (err) {
+			refusal = writeFailed
+				? { status: 500, message: "Failed to write delivery file" }
+				: { status: 400, message: `Stream read error: ${String(err)}` };
+		}
+		if (!refusal && reservation) {
+			return reservation;
+		}
+		if (file && !file.closed) {
+			const closing = file;
+			await new Promise<void>((resolve) => {
+				closing.once("close", () => resolve());
+				closing.destroy();
+			});
+		}
+		if (reservation) {
+			release(reservation);
+		}
+		return refusal ?? { status: 400, message: "Empty delivery" };
 	};
 
 	app.get("/v1/health", async (_request, reply) => {
@@ -168,8 +338,11 @@ export function buildServer(config: BrokrServerConfig): FastifyInstance {
 			return reply.status(400).send({ error: "Malformed field" });
 		}
 
+		if (link_tags.length > MAX_LINK_TAGS) {
+			return reply.status(400).send({ error: "Too many link tags" });
+		}
 		for (const tag of link_tags) {
-			if (typeof tag !== "string" || !isHex(tag)) {
+			if (typeof tag !== "string" || !isHex(tag, TAG_BYTES)) {
 				return reply.status(400).send({ error: "Malformed link tag" });
 			}
 		}
@@ -177,7 +350,7 @@ export function buildServer(config: BrokrServerConfig): FastifyInstance {
 		if (
 			!isHex(device_id, 16) ||
 			!isHex(identity_pub, 65) ||
-			!isHex(account_tag) ||
+			!isHex(account_tag, TAG_BYTES) ||
 			!isHex(nonce, 32) ||
 			!isHex(signature, 64)
 		) {
@@ -204,7 +377,7 @@ export function buildServer(config: BrokrServerConfig): FastifyInstance {
 			return reply.status(401).send({ error: "Unknown or reused nonce" });
 		}
 
-		if (now - challenge.createdAt > 60_000) {
+		if (now - challenge.createdAt > CHALLENGE_TTL_MS) {
 			return reply.status(401).send({ error: "Expired nonce" });
 		}
 
@@ -243,170 +416,37 @@ export function buildServer(config: BrokrServerConfig): FastifyInstance {
 
 		const deliveryId = crypto.randomBytes(16).toString("hex");
 		const filePath = path.join(deliveriesDir, deliveryId);
-		const fileStream = fs.createWriteStream(filePath);
-		let fileStreamError: Error | null = null;
-		fileStream.on("error", (err) => {
-			fileStreamError = err;
-		});
-
-		let bytesReceived = 0;
-		let headerBuf: Buffer | null = null;
-		const headerChunks: Buffer[] = [];
-		let headerLen = 0;
-		let totalLenBig: bigint | null = null;
-		let recipientDeviceId = "";
-		let senderDeviceId = "";
-		let validationError: { status: number; message: string } | null = null;
-
-		const bodyStream = request.body as AsyncIterable<Buffer>;
-		try {
-			for await (const chunk of bodyStream) {
-				if (validationError) {
-					continue;
-				}
-
-				bytesReceived += chunk.length;
-				fileStream.write(chunk);
-
-				if (!headerBuf) {
-					headerChunks.push(chunk);
-					headerLen += chunk.length;
-					if (headerLen >= 106) {
-						headerBuf = Buffer.concat(headerChunks).subarray(0, 106);
-						const version = headerBuf.readUInt8(0);
-						recipientDeviceId = headerBuf.subarray(1, 17).toString("hex");
-						senderDeviceId = headerBuf.subarray(17, 33).toString("hex");
-						totalLenBig = headerBuf.readBigUInt64BE(98);
-
-						if (version !== 1) {
-							validationError = {
-								status: 400,
-								message: "Unsupported envelope version",
-							};
-						} else if (
-							senderDeviceId.toLowerCase() !== callerDeviceId.toLowerCase()
-						) {
-							validationError = {
-								status: 400,
-								message: "Sender device ID does not match session",
-							};
-						} else if (
-							totalLenBig > BigInt(deliveryMaxBytes) ||
-							totalLenBig < 106n
-						) {
-							validationError = {
-								status: 400,
-								message: "Delivery exceeds maximum allowed size",
-							};
-						} else {
-							const { allowed, recipientExists } = areDevicesRelated(
-								db,
-								senderDeviceId,
-								recipientDeviceId,
-							);
-							if (!recipientExists || !allowed) {
-								validationError = {
-									status: 403,
-									message: "Recipient is not eligible for delivery",
-								};
-							} else {
-								const storedTotal = getWaitingDeliveriesTotalSize(db);
-								if (
-									BigInt(storedTotal) + totalLenBig >
-									BigInt(storageMaxBytes)
-								) {
-									validationError = {
-										status: 413,
-										message: "Storage limit exceeded",
-									};
-								} else {
-									const pendingCount = getSenderPendingCount(
-										db,
-										senderDeviceId,
-									);
-									if (pendingCount >= maxPendingPerSender) {
-										validationError = {
-											status: 429,
-											message: "Sender pending limit reached",
-										};
-									}
-								}
-							}
-						}
-
-						if (validationError) {
-							request.raw.destroy();
-							break;
-						}
-					}
-				}
-
-				if (totalLenBig !== null && BigInt(bytesReceived) > totalLenBig) {
-					validationError = {
-						status: 400,
-						message: "Body length exceeds total_len",
-					};
-					request.raw.destroy();
-					break;
-				}
-			}
-		} catch (err) {
-			if (!validationError) {
-				validationError = {
-					status: 400,
-					message: `Stream read error: ${String(err)}`,
-				};
-			}
-		}
-
-		if (
-			validationError ||
-			totalLenBig === null ||
-			BigInt(bytesReceived) !== totalLenBig
-		) {
-			await new Promise<void>((resolve) => {
-				if (fileStream.closed) {
-					resolve();
-				} else {
-					fileStream.once("close", () => resolve());
-					fileStream.destroy();
-				}
-			});
+		const result = await receiveDelivery(
+			request.body as AsyncIterable<Buffer>,
+			callerDeviceId,
+			filePath,
+		);
+		if ("status" in result) {
 			fs.rmSync(filePath, { force: true });
-			if (validationError) {
-				return reply
-					.status(validationError.status)
-					.send({ error: validationError.message });
-			}
+			// The rest of the body is never read, so the connection ends with this answer.
+			reply.raw.once("finish", () => request.raw.destroy());
 			return reply
-				.status(400)
-				.send({ error: "Body length does not match total_len" });
+				.status(result.status)
+				.header("connection", "close")
+				.send({ error: result.message });
 		}
 
-		await new Promise<void>((resolve) => {
-			if (fileStream.closed) {
-				resolve();
-			} else {
-				fileStream.once("close", () => resolve());
-				fileStream.end();
-			}
-		});
-
-		if (fileStreamError) {
+		try {
+			const now = clock();
+			insertDelivery(db, {
+				id: deliveryId,
+				senderDeviceId: result.senderDeviceId,
+				recipientDeviceId: result.recipientDeviceId,
+				size: result.size,
+				uploadedAt: now,
+				expiresAt: now + deliveryTtlDays * 24 * 60 * 60 * 1000,
+			});
+		} catch (err) {
 			fs.rmSync(filePath, { force: true });
-			return reply.status(500).send({ error: "Failed to write delivery file" });
+			throw err;
+		} finally {
+			release(result);
 		}
-
-		const now = clock();
-		const expiresAt = now + deliveryTtlDays * 24 * 60 * 60 * 1000;
-		insertDelivery(db, {
-			id: deliveryId,
-			senderDeviceId,
-			recipientDeviceId,
-			size: bytesReceived,
-			uploadedAt: now,
-			expiresAt,
-		});
 
 		return reply.status(200).send({ id: deliveryId });
 	});
@@ -473,7 +513,9 @@ export function buildServer(config: BrokrServerConfig): FastifyInstance {
 			if (
 				!delivery ||
 				delivery.recipient_device_id.toLowerCase() !==
-					callerDeviceId.toLowerCase()
+					callerDeviceId.toLowerCase() ||
+				(delivery.collected_at === null &&
+					(delivery.expired_at !== null || delivery.expires_at <= clock()))
 			) {
 				return reply.status(404).send({ error: "Not found" });
 			}

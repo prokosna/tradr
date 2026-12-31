@@ -42,6 +42,71 @@ const OFFERED_ACTIONS: &[&str] = &[];
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const OFFERED_ACTIONS: &[&str] = &["open", "reveal"];
 
+// What a desktop runs, installs or follows when a file is opened, rather than shows.
+const PROGRAM_EXTENSIONS: &[&str] = &[
+    "action",
+    "app",
+    "appimage",
+    "application",
+    "appref-ms",
+    "bash",
+    "bat",
+    "chm",
+    "cmd",
+    "com",
+    "command",
+    "cpl",
+    "desktop",
+    "exe",
+    "gadget",
+    "hta",
+    "inf",
+    "jar",
+    "js",
+    "jse",
+    "lnk",
+    "mpkg",
+    "msc",
+    "msi",
+    "msix",
+    "msp",
+    "pif",
+    "pkg",
+    "ps1",
+    "psm1",
+    "py",
+    "pyw",
+    "reg",
+    "run",
+    "scf",
+    "scr",
+    "settingcontent-ms",
+    "sh",
+    "terminal",
+    "tool",
+    "url",
+    "vb",
+    "vbe",
+    "vbs",
+    "webloc",
+    "workflow",
+    "ws",
+    "wsf",
+    "wsh",
+];
+
+/// Whether opening `path` would start something instead of showing it. A
+/// received file carries no download mark, so the system would not warn.
+pub fn starts_a_program(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            PROGRAM_EXTENSIONS
+                .iter()
+                .any(|program| program.eq_ignore_ascii_case(ext))
+        })
+}
+
 /// Returns the actions offered for received files on this platform.
 pub fn offered_actions() -> &'static [&'static str] {
     OFFERED_ACTIONS
@@ -70,6 +135,11 @@ pub fn locate_received(
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn perform_open(path: &std::path::Path) -> Result<(), String> {
+    if starts_a_program(path) {
+        return Err(
+            "Tradr does not start programs. Use Show in folder to run it yourself.".to_string(),
+        );
+    }
     tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
 }
 

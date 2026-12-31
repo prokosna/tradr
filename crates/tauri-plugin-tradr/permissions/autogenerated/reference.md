@@ -166,32 +166,6 @@ Denies the cancel_account_switch command without any pre-configured scope.
 <tr>
 <td>
 
-`tradr:allow-check-permissions`
-
-</td>
-<td>
-
-Enables the check_permissions command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`tradr:deny-check-permissions`
-
-</td>
-<td>
-
-Denies the check_permissions command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
 `tradr:allow-clear-brokr`
 
 </td>
@@ -764,32 +738,6 @@ Denies the pick_files_to_send command without any pre-configured scope.
 <tr>
 <td>
 
-`tradr:allow-pick-share-root`
-
-</td>
-<td>
-
-Enables the pick_share_root command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`tradr:deny-pick-share-root`
-
-</td>
-<td>
-
-Denies the pick_share_root command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
 `tradr:allow-preview-link-invite`
 
 </td>
@@ -809,32 +757,6 @@ Enables the preview_link_invite command without any pre-configured scope.
 <td>
 
 Denies the preview_link_invite command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`tradr:allow-publish-sharing-shortcuts`
-
-</td>
-<td>
-
-Enables the publish_sharing_shortcuts command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`tradr:deny-publish-sharing-shortcuts`
-
-</td>
-<td>
-
-Denies the publish_sharing_shortcuts command without any pre-configured scope.
 
 </td>
 </tr>
@@ -1076,32 +998,6 @@ Denies the reply_to_link_invite command without any pre-configured scope.
 <tr>
 <td>
 
-`tradr:allow-request-permissions`
-
-</td>
-<td>
-
-Enables the request_permissions command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`tradr:deny-request-permissions`
-
-</td>
-<td>
-
-Denies the request_permissions command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
 `tradr:allow-reveal-received`
 
 </td>
@@ -1258,32 +1154,6 @@ Denies the share_received command without any pre-configured scope.
 <tr>
 <td>
 
-`tradr:allow-show-incoming-transfer-notification`
-
-</td>
-<td>
-
-Enables the show_incoming_transfer_notification command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`tradr:deny-show-incoming-transfer-notification`
-
-</td>
-<td>
-
-Denies the show_incoming_transfer_notification command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
 `tradr:allow-sign-in`
 
 </td>
@@ -1329,6 +1199,32 @@ Enables the sign_in_status command without any pre-configured scope.
 <td>
 
 Denies the sign_in_status command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`tradr:allow-take-shared-files`
+
+</td>
+<td>
+
+Enables the take_shared_files command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`tradr:deny-take-shared-files`
+
+</td>
+<td>
+
+Denies the take_shared_files command without any pre-configured scope.
 
 </td>
 </tr>

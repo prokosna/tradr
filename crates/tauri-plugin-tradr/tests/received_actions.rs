@@ -1,6 +1,8 @@
 //! Tests for locating received files and checking offered actions (docs/12, ADR-0026).
 
-use tauri_plugin_tradr::received_actions::{ReceivedActionError, locate_received, offered_actions};
+use tauri_plugin_tradr::received_actions::{
+    ReceivedActionError, locate_received, offered_actions, starts_a_program,
+};
 use tradr_app::received_history::{NewReceived, ReceivedHistory, ReceivedHow};
 use tradr_core::RootId;
 use tradr_vfs::NativeVfs;
@@ -175,4 +177,20 @@ fn unreadable_received_json_is_failed() {
 #[test]
 fn offered_actions_is_open_and_reveal_on_this_host() {
     assert_eq!(offered_actions(), &["open", "reveal"]);
+}
+
+#[test]
+fn a_file_that_would_run_is_not_opened_and_a_document_is() {
+    for name in [
+        "setup.exe",
+        "Setup.EXE",
+        "invoice.pdf.lnk",
+        "run.sh",
+        "x.desktop",
+    ] {
+        assert!(starts_a_program(std::path::Path::new(name)), "{name}");
+    }
+    for name in ["report.pdf", "photo.jpg", "notes", "exe", "archive.zip"] {
+        assert!(!starts_a_program(std::path::Path::new(name)), "{name}");
+    }
 }

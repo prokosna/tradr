@@ -115,7 +115,8 @@ describe("Linking component", () => {
 			const approveCalls = recordedCalls.filter(
 				(call) => call.cmd === "plugin:tradr|approve_link",
 			);
-			expect(approveCalls.length).toBeGreaterThan(0);
+			expect(approveCalls).toHaveLength(1);
+			expect(approveCalls[0]?.payload).toEqual({ linkId: proposal.link_id });
 		});
 	});
 

@@ -11,11 +11,7 @@ use tauri::{
     plugin::{PluginApi, PluginHandle},
 };
 
-use crate::commands::ShowIncomingTransferNotificationArgs;
-use tradr_app::share::{
-    ACTION_NOTIFICATION_ACCEPT, ACTION_NOTIFICATION_DECLINE, PeerShortcut, PickFilesToSendResponse,
-    PickShareRootResponse, ShareIntent, SharedFilePayload,
-};
+use tradr_app::share::{PickFilesToSendResponse, ShareIntent, SharedFilePayload};
 
 const PLUGIN_PACKAGE: &str = "com.tradr.plugin";
 const PLUGIN_CLASS: &str = "TradrPlugin";
@@ -52,19 +48,12 @@ struct ChannelPush {
     value: i32,
 }
 
-/// Sent once at startup: opens the channel Kotlin pushes every `ACTION_SEND`
-/// intent through afterward, whichever launch state delivers it.
+/// Sent once at startup: opens the channel Kotlin pushes every share through
+/// afterward, whichever launch state delivers it.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InitShareChannelRequest {
     channel: Channel<serde_json::Value>,
-}
-
-/// Sent to Kotlin's `publishSharingShortcuts` command.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PublishShortcutsRequest {
-    peers: Vec<PeerShortcut>,
 }
 
 /// Handle wrapper stored in app state for invoking Android plugin methods.
@@ -75,6 +64,7 @@ pub struct AndroidPluginHandle<R: Runtime>(pub PluginHandle<R>);
 pub fn demonstrate_bidirectional_calls<R: Runtime, C: serde::de::DeserializeOwned>(
     api: PluginApi<R, C>,
     adopted: Arc<tradr_app::adopted::AdoptedFiles>,
+    shared: Arc<tradr_app::share::SharedFiles>,
 ) -> Result<PluginHandle<R>, Box<dyn std::error::Error>> {
     let handle: PluginHandle<R> = api.register_android_plugin(PLUGIN_PACKAGE, PLUGIN_CLASS)?;
 
@@ -105,11 +95,8 @@ pub fn demonstrate_bidirectional_calls<R: Runtime, C: serde::de::DeserializeOwne
     });
     handle.run_mobile_plugin::<()>("openChannel", OpenChannelRequest { nonce, channel })?;
 
-    // WI-M0-005b, ADR-0001's third withdrawal condition: this channel stays open
-    // for the rest of the process, and Kotlin pushes through it every time this
-    // activity receives an ACTION_SEND intent, whether at cold start or through
-    // onNewIntent while already running. Nothing printed here can be produced
-    // without a real intent arriving from outside the app.
+    // This channel stays open for the rest of the process, and Kotlin pushes
+    // through it every time ShareTargetActivity has opened files for this app.
     let app_handle = api.app().clone();
     let share_channel = Channel::new(move |body| {
         let mut share: ShareIntent = body.deserialize()?;
@@ -118,30 +105,10 @@ pub fn demonstrate_bidirectional_calls<R: Runtime, C: serde::de::DeserializeOwne
             &mut share.files,
             crate::android_fd::adopt_detached_fd,
         );
-        println!(
-            "WI-M0-005b share-intent: action={} mime_type={} extra_text={} files_count={}",
-            share.action,
-            share.mime_type.as_deref().unwrap_or("<none>"),
-            share.extra_text.as_deref().unwrap_or("<none>"),
-            share.files.len()
-        );
-        for file in &share.files {
-            println!(
-                "shared file: name={} size={} cache_path={:?} adopted_id={:?}",
-                file.name, file.size, file.cache_path, file.adopted_id
-            );
-        }
-        if let Err(e) = app_handle.emit("share-intent", &share) {
+        println!("share-intent: files_count={}", share.files.len());
+        shared.add(share.files);
+        if let Err(e) = app_handle.emit("share-intent", ()) {
             eprintln!("emit share-intent event failed: {e}");
-        }
-        if let Err(e) = app_handle.emit("shared-files", &share.files) {
-            eprintln!("emit shared-files event failed: {e}");
-        }
-        if (share.action == ACTION_NOTIFICATION_ACCEPT
-            || share.action == ACTION_NOTIFICATION_DECLINE)
-            && let Err(e) = app_handle.emit("notification-action", &share)
-        {
-            eprintln!("emit notification-action event failed: {e}");
         }
         Ok(())
     });
@@ -153,27 +120,6 @@ pub fn demonstrate_bidirectional_calls<R: Runtime, C: serde::de::DeserializeOwne
     )?;
 
     Ok(handle)
-}
-
-/// Publishes dynamic sharing shortcuts to Android's ShortcutManagerCompat.
-pub fn publish_sharing_shortcuts<R: Runtime>(
-    handle: &PluginHandle<R>,
-    peers: Vec<PeerShortcut>,
-) -> Result<(), String> {
-    handle
-        .run_mobile_plugin::<()>("publishSharingShortcuts", PublishShortcutsRequest { peers })
-        .map_err(|e| format!("failed to publish sharing shortcuts: {e}"))
-}
-
-/// Invokes Android's SAF document tree picker and requests persistable URI permissions.
-pub async fn pick_share_root<R: Runtime>(
-    handle: &PluginHandle<R>,
-) -> Result<Option<String>, String> {
-    let response: PickShareRootResponse = handle
-        .run_mobile_plugin_async("pickShareRoot", ())
-        .await
-        .map_err(|e| format!("failed to pick share root: {e}"))?;
-    Ok(response.uri)
 }
 
 /// Invokes Android's document picker to stage selected files in the application cache.
@@ -191,22 +137,6 @@ pub async fn pick_files_to_send<R: Runtime>(
         crate::android_fd::adopt_detached_fd,
     );
     Ok(response.files)
-}
-
-/// Shows an incoming transfer notification on Android with Accept and Decline actions.
-pub async fn show_incoming_transfer_notification<R: Runtime>(
-    handle: &PluginHandle<R>,
-    transfer_id: Option<String>,
-    sender_name: Option<String>,
-) -> Result<(), String> {
-    let args = ShowIncomingTransferNotificationArgs {
-        transfer_id,
-        sender_name,
-    };
-    handle
-        .run_mobile_plugin_async("showIncomingTransferNotification", args)
-        .await
-        .map_err(|e| format!("failed to show incoming transfer notification: {e}"))
 }
 
 #[derive(Serialize)]

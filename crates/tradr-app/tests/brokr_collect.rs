@@ -17,8 +17,8 @@ use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature as EcdsaSignature, VerifyingKey};
 use tradr_app::brokr::{
     BrokrApi, BrokrError, BrokrFuture, BrokrInfo, ByteStream, Challenge, CollectContext,
-    DeliveryId, InboxEntry, OutboxEntry, PlacedDeliveries, PlacedError, RegisterRequest, Session,
-    collect_once, register,
+    CollectReport, DeliveryId, InboxEntry, OutboxEntry, PlacedDeliveries, PlacedError,
+    RegisterRequest, Session, collect_once, register,
 };
 use tradr_app::peer_trust::PeerTrust;
 use tradr_core::{
@@ -34,6 +34,9 @@ const NONCE_HEX: &str = "a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbb
 const DAY: i64 = 24 * 3600;
 
 struct FakeBrokr {
+    version: u32,
+    salt: String,
+    nonce: String,
     registrations: Mutex<Vec<RegisterRequest>>,
     inbox: Vec<InboxEntry>,
     bodies: HashMap<String, Vec<u8>>,
@@ -46,6 +49,9 @@ struct FakeBrokr {
 impl FakeBrokr {
     fn new() -> Self {
         Self {
+            version: 1,
+            salt: SALT_HEX.to_string(),
+            nonce: NONCE_HEX.to_string(),
             registrations: Mutex::new(Vec::new()),
             inbox: Vec::new(),
             bodies: HashMap::new(),
@@ -90,8 +96,8 @@ impl BrokrApi for FakeBrokr {
     fn info(&self) -> BrokrFuture<'_, BrokrInfo> {
         Box::pin(async {
             Ok(BrokrInfo {
-                version: 1,
-                account_salt: SALT_HEX.to_string(),
+                version: self.version,
+                account_salt: self.salt.clone(),
                 delivery_ttl_days: 30,
                 delivery_max_bytes: 1 << 30,
                 storage_max_bytes: 1 << 40,
@@ -102,7 +108,7 @@ impl BrokrApi for FakeBrokr {
     fn challenge(&self) -> BrokrFuture<'_, Challenge> {
         Box::pin(async {
             Ok(Challenge {
-                nonce: NONCE_HEX.to_string(),
+                nonce: self.nonce.clone(),
             })
         })
     }
@@ -260,6 +266,7 @@ struct Fixture {
     recipient_store: SoftwareKeyStore,
     recipient: PublicIdentity,
     arrivals: Mutex<Vec<(DeviceId, Vec<String>)>>,
+    last_counts: Mutex<(usize, usize)>,
 }
 
 impl Fixture {
@@ -278,7 +285,13 @@ impl Fixture {
             recipient_store: device_store(2),
             recipient: identity(2),
             arrivals: Mutex::new(Vec::new()),
+            last_counts: Mutex::new((0, 0)),
         }
+    }
+
+    // What the last pass delivered and refused, known even when it ended in an error.
+    fn last_counts(&self) -> (usize, usize) {
+        *self.last_counts.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn arrivals(&self) -> Vec<(DeviceId, Vec<String>)> {
@@ -292,7 +305,7 @@ impl Fixture {
         &self,
         api: &FakeBrokr,
         trust: &PeerTrust,
-    ) -> Result<tradr_app::brokr::CollectReport, BrokrError> {
+    ) -> Result<CollectReport, BrokrError> {
         self.collect_linked(api, trust, &[]).await
     }
 
@@ -301,7 +314,7 @@ impl Fixture {
         api: &FakeBrokr,
         trust: &PeerTrust,
         linked: &[AccountId],
-    ) -> Result<tradr_app::brokr::CollectReport, BrokrError> {
+    ) -> Result<CollectReport, BrokrError> {
         let clock = clock_at(NOW);
         let agree = |peer: &_| self.recipient_store.agree(peer);
         let own = own_account();
@@ -323,7 +336,12 @@ impl Fixture {
             on_arrival: &on_arrival,
             placed: &self.placed,
         };
-        collect_once(api, &Session::new("session-token".to_string()), &ctx).await
+        let mut report = CollectReport::default();
+        let session = Session::new("session-token".to_string());
+        let outcome = collect_once(api, &session, &ctx, &mut report).await;
+        *self.last_counts.lock().unwrap_or_else(|p| p.into_inner()) =
+            (report.delivered, report.refused.len());
+        outcome.map(|()| report)
     }
 
     fn assert_nothing_left_but_empty_staging(&self) {
@@ -410,6 +428,108 @@ async fn registration_sends_tags_a_verifiable_signature_and_the_device_id() {
     let mut other = b"tradr-brokr-v1".to_vec();
     other.extend([0u8; 32]);
     assert!(key.verify(&other, &signature).is_err());
+}
+
+#[tokio::test]
+async fn registration_refuses_an_unknown_version_and_values_of_the_wrong_length() {
+    let store = device_store(2);
+    let me = identity(2);
+    let spoilers: [fn(&mut FakeBrokr); 5] = [
+        |api| api.version = 2,
+        |api| api.salt = SALT_HEX[2..].to_string(),
+        |api| api.salt = String::new(),
+        |api| api.nonce = NONCE_HEX[2..].to_string(),
+        |api| api.nonce = format!("{NONCE_HEX}00"),
+    ];
+    for (case, spoil) in spoilers.iter().enumerate() {
+        let mut api = FakeBrokr::new();
+        spoil(&mut api);
+
+        let outcome = register(&api, &store, &me, &own_account(), &[], "token").await;
+
+        assert!(
+            matches!(outcome, Err(BrokrError::Malformed(_))),
+            "case {case}: {outcome:?}"
+        );
+        let sent = api
+            .registrations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len();
+        assert_eq!(sent, 0, "case {case} registered");
+    }
+}
+
+#[tokio::test]
+async fn a_delivery_cut_off_after_its_first_file_places_nothing() {
+    let fixture = Fixture::new();
+    let second = vec![7u8; 3 * 1024 * 1024];
+    let mut body = sealed(
+        1,
+        &fixture.recipient,
+        &[("first.txt", b"whole"), ("second.bin", &second)],
+    );
+    body.truncate(body.len() - 1024 * 1024);
+    let api = FakeBrokr::new().holding("dd02", 1, body);
+    let (trust, _) = trust(true);
+
+    let report = fixture.collect(&api, &trust).await.expect("pass");
+
+    assert_eq!(report.delivered, 0);
+    assert_eq!(report.refused.len(), 1);
+    assert!(fixture.arrivals().is_empty());
+    fixture.assert_nothing_left_but_empty_staging();
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_placed_does_not_hold_up_later_deliveries() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.dir.path().join("taken"), b"a file, not a folder").expect("write");
+    let stuck = sealed(
+        1,
+        &fixture.recipient,
+        &[
+            ("first.txt", b"fits"),
+            ("taken/inside.txt", b"nowhere to go"),
+        ],
+    );
+    let fine = sealed(1, &fixture.recipient, &[("fine.txt", b"arrives")]);
+    let api = FakeBrokr::new()
+        .holding("ee01", 1, stuck)
+        .holding("ee02", 2, fine)
+        .holding("ee03", 3, b"not an envelope".to_vec());
+    let (trust, _) = trust(true);
+
+    let outcome = fixture.collect(&api, &trust).await;
+
+    assert!(matches!(outcome, Err(BrokrError::Local(_))), "{outcome:?}");
+    assert_eq!(read(fixture.dir.path(), "fine.txt"), b"arrives");
+    assert_eq!(
+        api.acknowledged(),
+        vec!["ee02".to_string(), "ee03".to_string()]
+    );
+    assert_eq!(fixture.last_counts(), (1, 1));
+    assert!(
+        !fixture.dir.path().join("first.txt").exists(),
+        "a delivery that will be tried again left a file"
+    );
+}
+
+// Trying again cannot help: this device creates none of these for a peer.
+#[tokio::test]
+async fn a_name_this_device_never_creates_is_refused_for_good() {
+    for name in [".env", "keys/server.key", ".tradr-partial/stash/x.bin"] {
+        let fixture = Fixture::new();
+        let files: [(&str, &[u8]); 2] = [("first.txt", b"fits"), (name, b"does not")];
+        let api = FakeBrokr::new().holding("ee04", 1, sealed(1, &fixture.recipient, &files));
+        let (trust, _) = trust(true);
+
+        let report = fixture.collect(&api, &trust).await.expect("pass");
+
+        assert_eq!((report.delivered, report.refused.len()), (0, 1), "{name}");
+        assert_eq!(api.acknowledged(), vec!["ee04".to_string()], "{name}");
+        fixture.assert_nothing_left_but_empty_staging();
+    }
 }
 
 #[tokio::test]

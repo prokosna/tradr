@@ -12,7 +12,7 @@ use tradr_app::browse_access::BrowseAccess;
 use tradr_app::capabilities::LocalCapabilities;
 use tradr_app::listener::{ListenerParams, handle_incoming_channel};
 use tradr_app::peer_trust::OwnAttestation;
-use tradr_app::peers::{connect_and_pin, peer_sources, resolve_peer};
+use tradr_app::peers::{connect_to_peer, peer_sources, pin_once_verified, resolve_peer};
 use tradr_app::send::{execute_send_files, resolve_send_items};
 use tradr_core::{
     Capabilities, Clock, DeviceId, DiscoveryEvent, DiscoverySource, DomainTag, KeyBinding,
@@ -54,12 +54,21 @@ impl OwnAttestation for FixedAttestation {
 async fn transfer_through_a_static_peer_pins_the_device_on_first_connection() {
     // One timeout around the whole body turns a hang into a failure
     // rather than a wait on wall-clock time (rule E3).
-    tokio::time::timeout(Duration::from_secs(30), run_test())
+    tokio::time::timeout(Duration::from_secs(30), run_test(true))
         .await
         .expect("test did not hang");
 }
 
-async fn run_test() {
+// Whoever answers the address first would otherwise own the entry for good,
+// signed in to the right account or not.
+#[tokio::test]
+async fn a_static_peer_whose_attestation_is_refused_is_not_pinned() {
+    tokio::time::timeout(Duration::from_secs(30), run_test(false))
+        .await
+        .expect("test did not hang");
+}
+
+async fn run_test(attestation_holds: bool) {
     let sender_dir = tempfile::tempdir().expect("sender tempdir");
     let receiver_dir = tempfile::tempdir().expect("receiver tempdir");
     let registry_dir = tempfile::tempdir().expect("registry tempdir");
@@ -177,42 +186,54 @@ async fn run_test() {
     assert_eq!(resolved.expectation, PeerExpectation::Unpinned);
 
     let registry_mutex = tokio::sync::Mutex::new(registry);
-    let channel = connect_and_pin(&sender_transports, &registry_mutex, resolved)
+    let (channel, pending_pin) = connect_to_peer(&sender_transports, resolved)
         .await
-        .expect("connect and pin");
+        .expect("connect");
 
     let files_to_send = vec!["file1.txt".to_string()];
-    let (sent_result, rx_outcome) = tokio::join!(
-        execute_send_files(
-            channel.as_ref(),
-            &sender_vfs,
-            root_sender,
-            &files_to_send,
-            &sender_id,
-            sender_store.as_ref(),
-            String::new(),
-            Capabilities::DIRECT_QUIC,
-            None,
-            |_| async { Ok(TrustTier::SameAccount) },
-        ),
-        rx_handle,
-    );
+    let sent_result = execute_send_files(
+        channel.as_ref(),
+        &sender_vfs,
+        root_sender,
+        &files_to_send,
+        &sender_id,
+        sender_store.as_ref(),
+        String::new(),
+        Capabilities::DIRECT_QUIC,
+        None,
+        pin_once_verified(&registry_mutex, pending_pin, move |_| async move {
+            if attestation_holds {
+                Ok(TrustTier::SameAccount)
+            } else {
+                Err("another account".to_string())
+            }
+        }),
+    )
+    .await;
+    let pinned = registry_mutex
+        .into_inner()
+        .entry(&static_id)
+        .expect("entry present")
+        .expect_device_id();
+
+    if !attestation_holds {
+        sent_result.expect_err("an unverified peer is sent nothing");
+        assert_eq!(pinned, None);
+        rx_handle.abort();
+        return;
+    }
 
     let sent_result = sent_result.expect("execute_send_files");
     assert_eq!(sent_result, vec!["file1.txt"]);
 
-    let (rx_result, _rx_channel) = rx_outcome.expect("rx join");
+    let (rx_result, _rx_channel) = rx_handle.await.expect("rx join");
     rx_result.expect("rx handle channel");
 
     let received = std::fs::read(receiver_dir.path().join("file1.txt")).expect("read rx file1");
     assert_eq!(received, file_content);
 
-    let registry = registry_mutex.into_inner();
     assert_eq!(
-        registry
-            .entry(&static_id)
-            .expect("entry present")
-            .expect_device_id(),
+        pinned,
         Some(receiver_id.device_id()),
         "the first connection's authenticated device id is written back"
     );
@@ -292,6 +313,24 @@ async fn resolve_send_items_sums_to_actual_file_lengths() {
     let total_bytes: u64 = items.iter().map(|item| item.size_bytes).sum();
     let expected_bytes = (content_a.len() + content_b.len()) as u64;
     assert_eq!(total_bytes, expected_bytes);
+}
+
+#[tokio::test]
+async fn a_relative_path_on_the_deny_list_is_not_sent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vfs = NativeVfs::new();
+    let root = RootId::new(42);
+    vfs.register_root(root, dir.path().to_path_buf(), false)
+        .expect("register root");
+    std::fs::create_dir(dir.path().join(".tradr-partial")).expect("mkdir");
+    for name in [".env", ".tradr-partial/half.bin"] {
+        std::fs::write(dir.path().join(name), b"SECRET").expect("write");
+        let refused = resolve_send_items(&vfs, root, &[name.to_string()]).await;
+        assert!(
+            matches!(&refused, Err(e) if e.contains("cannot be sent")),
+            "{name}: {refused:?}"
+        );
+    }
 }
 
 #[test]

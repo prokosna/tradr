@@ -39,7 +39,7 @@ use crate::transfer::{
     derive_resumption, receive_file,
 };
 
-const BROWSE_CLOSE_WAIT_LIMIT: Duration = Duration::from_secs(2);
+const CLOSE_WAIT_LIMIT: Duration = Duration::from_secs(2);
 // An unauthenticated peer may not hold a connection slot indefinitely.
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(20);
 
@@ -82,6 +82,9 @@ pub struct ListenerParams<'a> {
     /// fresh for each connection rather than captured once at startup.
     pub our_attestation_token: Arc<dyn OwnAttestation>,
     /// Our key binding linking agreement key to identity key.
+    ///
+    /// `listen_for_transfers` signs a fresh one per connection: a binding expires, and a
+    /// listener can outlive it.
     pub our_key_binding: KeyBinding,
     /// Supported protocol version range.
     pub our_versions: VersionRange,
@@ -117,6 +120,8 @@ pub enum ListenerError {
     LinkExchange(LinkExchangeError),
     /// Protocol violation or unexpected message on the control stream.
     ProtocolViolation(String),
+    /// A Link or the signed-in account changed after this peer was verified.
+    AccessChanged,
 }
 
 impl fmt::Display for ListenerError {
@@ -132,6 +137,12 @@ impl fmt::Display for ListenerError {
             Self::LinkFrame(e) => write!(f, "link reply framing error: {e}"),
             Self::LinkExchange(e) => write!(f, "link exchange error: {e}"),
             Self::ProtocolViolation(msg) => write!(f, "protocol violation: {msg}"),
+            Self::AccessChanged => {
+                write!(
+                    f,
+                    "this device's accounts changed after the peer was verified"
+                )
+            }
         }
     }
 }
@@ -148,7 +159,7 @@ impl std::error::Error for ListenerError {
             Self::Vfs(e) => Some(e),
             Self::LinkFrame(e) => Some(e),
             Self::LinkExchange(e) => Some(e),
-            Self::ProtocolViolation(_) => None,
+            Self::ProtocolViolation(_) | Self::AccessChanged => None,
         }
     }
 }
@@ -388,6 +399,21 @@ async fn finish_and_wait_for_control_close(
     }
 }
 
+// For a peer with nothing left to receive but an answer: QUIC keep-alives would hold a
+// connection, and its slot, open for as long as the peer likes.
+async fn wait_briefly_for_control_close(
+    control_send: &mut (impl SendStream + ?Sized),
+    control_recv: &mut (impl RecvStream + ?Sized),
+) {
+    let closed = finish_and_wait_for_control_close(control_send, control_recv);
+    if tokio::time::timeout(CLOSE_WAIT_LIMIT, closed)
+        .await
+        .is_err()
+    {
+        eprintln!("listener: peer did not close within the limit");
+    }
+}
+
 /// Removes the transfer's partial directory when empty, tolerating non-empty directories for resumption.
 pub async fn remove_partial_dir(
     vfs: &impl Vfs,
@@ -466,6 +492,7 @@ where
         LinkReply(LinkReply),
     }
 
+    let verified_as_of = params.browse_access.epoch();
     let (mut control_send, mut control_recv, handshake_outcome) =
         match tokio::time::timeout(HANDSHAKE_DEADLINE, async {
             // Read fresh per connection rather than trusting a value captured at
@@ -570,6 +597,10 @@ where
                 tokio::select! {
                     offer_res = read_transfer_offer(control_recv.as_mut(), channel.max_frame_size()) => {
                         let offer = offer_res?;
+                        // An account verified before a Link was removed is no longer known to be ours.
+                        if params.browse_access.epoch() != verified_as_of {
+                            return Err(ListenerError::AccessChanged);
+                        }
                         let claim = inbound
                             .claim(channel.peer(), offer.transfer_id())
                             .await
@@ -690,7 +721,7 @@ where
                             };
                             match tradr_proto::browse::encode_refused_frame(
                                 &refused,
-                                channel.max_frame_size(),
+                                session.peer_max_frame_size(),
                             ) {
                                 Ok(frame) => {
                                     if let Err(e) = browse_send.write_all(&frame).await {
@@ -707,6 +738,7 @@ where
                         } else {
                             let codec = tradr_proto::browse::ProtoBrowseCodec::new(channel.max_frame_size());
                             let uploads = crate::upload_paths::PartialUploadPaths;
+                            let still_allowed = || params.browse_access.allowed(channel.peer());
                             let (placed, ended) = tradr_core::handle_browse_stream(
                                 browse_recv.as_mut(),
                                 browse_send.as_mut(),
@@ -714,7 +746,9 @@ where
                                 vfs,
                                 params.root,
                                 channel.max_frame_size(),
+                                session.peer_max_frame_size(),
                                 &uploads,
+                                &still_allowed,
                             )
                             .await;
                             if let Err(e) = ended {
@@ -724,18 +758,8 @@ where
                         }
                         drop(browse_recv);
                         drop(browse_send);
-                        if tokio::time::timeout(
-                            BROWSE_CLOSE_WAIT_LIMIT,
-                            finish_and_wait_for_control_close(
-                                control_send.as_mut(),
-                                control_recv.as_mut(),
-                            ),
-                        )
-                        .await
-                        .is_err()
-                        {
-                            eprintln!("listener: peer did not close within the limit");
-                        }
+                        wait_briefly_for_control_close(control_send.as_mut(), control_recv.as_mut())
+                            .await;
                         Ok(uploaded)
                     }
                 }
@@ -746,7 +770,7 @@ where
                 let service = link_service.ok_or_else(|| {
                     ListenerError::ProtocolViolation("no invite is open on this device".to_string())
                 })?;
-                let serve_res = service
+                let served = service
                     .serve(
                         control_send.as_mut(),
                         reply,
@@ -755,9 +779,9 @@ where
                     )
                     .await;
 
-                finish_and_wait_for_control_close(control_send.as_mut(), control_recv.as_mut()).await;
+                wait_briefly_for_control_close(control_send.as_mut(), control_recv.as_mut()).await;
 
-                serve_res.map_err(ListenerError::LinkExchange)?;
+                served.map_err(ListenerError::LinkExchange)?;
                 Ok(Vec::new())
             }
         }
@@ -876,10 +900,14 @@ where
                 pending_accept = None;
                 match channel_res {
                     Ok(channel) => {
-                        let params = params.clone();
+                        let mut params = params.clone();
                         let verify_attestation = verify_attestation.clone();
                         in_flight.push(async move {
                             let peer = channel.peer();
+                            match build_key_binding(key_store, params.our_identity, clock) {
+                                Ok(fresh) => params.our_key_binding = fresh,
+                                Err(e) => eprintln!("listener: key binding not renewed: {e}"),
+                            }
                             let outcome = handle_channel_with_inbound(
                                 channel.as_ref(),
                                 vfs,

@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tradr_identity::AccountId;
 
-use crate::atomic::{Access, write_atomic_with};
+use crate::atomic::write_atomic;
 use crate::sign_in::{SignInState, VerifiedSignIn};
 
 // Never holds an email: the issuer and subject are all that identify an account.
@@ -18,15 +18,43 @@ struct AccountRecord {
     sub: String,
 }
 
+/// The account this device belonged to before a sign-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreviousAccount {
+    /// Nobody has signed in on this device.
+    None,
+    /// The account that set this device up.
+    Known(AccountId),
+    /// The record exists and cannot be read, so it may be anyone's.
+    Unreadable,
+}
+
 /// The account this device belonged to before this sign-in: the live
 /// sign-in first, else the record a past run left.
-pub fn previous_account(state: &SignInState, recorded: Option<AccountId>) -> Option<AccountId> {
-    state.own_account().or(recorded)
+pub fn previous_account(
+    state: &SignInState,
+    recorded: Result<Option<AccountId>, String>,
+) -> PreviousAccount {
+    if let Some(live) = state.own_account() {
+        return PreviousAccount::Known(live);
+    }
+    match recorded {
+        Ok(Some(account)) => PreviousAccount::Known(account),
+        Ok(None) => PreviousAccount::None,
+        Err(e) => {
+            eprintln!("sign_in: account record not read: {e}");
+            PreviousAccount::Unreadable
+        }
+    }
 }
 
 /// Whether signing in as `new` must be confirmed first.
-pub fn needs_confirmation(previous: Option<&AccountId>, new: &AccountId) -> bool {
-    previous.is_some_and(|previous| previous != new)
+pub fn needs_confirmation(previous: &PreviousAccount, new: &AccountId) -> bool {
+    match previous {
+        PreviousAccount::None => false,
+        PreviousAccount::Known(previous) => previous != new,
+        PreviousAccount::Unreadable => true,
+    }
 }
 
 /// Loads the account of record. A missing file is `None`; an unreadable or
@@ -54,7 +82,7 @@ pub fn keep_account_of_record(path: &Path, account: &AccountId) -> Result<(), St
         sub: account.sub().to_string(),
     };
     let json = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
-    write_atomic_with(path, &json, Access::OwnerOnly).map_err(|e| {
+    write_atomic(path, &json).map_err(|e| {
         format!(
             "could not keep the account record at {}: {e}",
             path.display()

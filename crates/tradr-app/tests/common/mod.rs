@@ -170,6 +170,15 @@ pub fn token(kid: &str, sub: &str, aud: &str, bound_to: &PublicIdentity, iat: i6
     token_with_email(kid, sub, aud, bound_to, iat, None)
 }
 
+/// `token`, naming `iss` as its issuer rather than the profile's own.
+pub fn token_from_issuer(iss: &str, sub: &str, bound_to: &PublicIdentity, iat: i64) -> String {
+    let nonce = attestation_nonce(NonceBinding::Verbatim, bound_to);
+    signed_token(
+        &format!(r#"{{"alg":"RS256","typ":"JWT","kid":"{KID}"}}"#),
+        &format!(r#"{{"iss":"{iss}","sub":"{sub}","aud":"{AUD}","iat":{iat},"nonce":"{nonce}"}}"#),
+    )
+}
+
 /// `token`, optionally carrying an `email` claim.
 pub fn token_with_email(
     kid: &str,

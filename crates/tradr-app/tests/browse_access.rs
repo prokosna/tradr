@@ -141,10 +141,10 @@ fn browse_access_unknown_device_is_not_allowed_and_record_replaces() {
 
     assert!(!access.allowed(peer_id));
 
-    access.record(peer_id, true);
+    access.record(access.epoch(), peer_id, true);
     assert!(access.allowed(peer_id));
 
-    access.record(peer_id, false);
+    access.record(access.epoch(), peer_id, false);
     assert!(!access.allowed(peer_id));
 }
 
@@ -482,7 +482,7 @@ async fn listener_gate_serves_listing_to_peer_with_access() {
 
     // Client device is recorded allowed.
     let access = Arc::new(BrowseAccess::new());
-    access.record(client_id.device_id(), true);
+    access.record(access.epoch(), client_id.device_id(), true);
     let access_clone = access.clone();
 
     let server_handle = tokio::spawn(async move {
@@ -554,4 +554,18 @@ async fn listener_gate_serves_listing_to_peer_with_access() {
     assert_eq!(listing.entries[0].name, "file.txt");
     let (server_res, _server_chan) = server_outcome.expect("server join");
     assert!(server_res.is_ok());
+}
+
+#[test]
+fn a_decision_made_before_a_revocation_does_not_come_back_after_it() {
+    let access = BrowseAccess::new();
+    let peer = identity_of(&device_store(2)).device_id();
+    let before = access.epoch();
+    access.record(before, peer, true);
+    access.revoke_all();
+    assert!(!access.allowed(peer));
+    access.record(before, peer, true);
+    assert!(!access.allowed(peer), "a stale decision was recorded");
+    access.record(access.epoch(), peer, true);
+    assert!(access.allowed(peer));
 }

@@ -1183,8 +1183,8 @@ async fn a_hello_first_frame_still_completes_the_ordinary_handshake() {
     assert_eq!(sender_session.tier(), TrustTier::SameAccount);
 }
 
-#[tokio::test]
-async fn a_linkreply_first_frame_with_a_service_reaches_it() {
+#[tokio::test(start_paused = true)]
+async fn a_linkreply_reaches_its_service_and_cannot_hold_the_slot_afterwards() {
     let clock = FakeClock {
         now: UnixTime::from_secs(NOW),
     };
@@ -1197,7 +1197,7 @@ async fn a_linkreply_first_frame_with_a_service_reaches_it() {
         mock_channel_pair(sender_id.device_id(), receiver_id.device_id(), MAX_FRAME);
 
     let sender_task = async {
-        let (mut s_send, _s_recv) = sender_chan.open_bi().await.expect("open ctrl bi");
+        let (mut s_send, s_recv) = sender_chan.open_bi().await.expect("open ctrl bi");
         let reply = LinkReply::new(
             invite_id(0x09),
             sender_id.identity_pub().clone(),
@@ -1207,6 +1207,8 @@ async fn a_linkreply_first_frame_with_a_service_reaches_it() {
         );
         let frame_bytes = encode_link_reply_frame(&reply, MAX_FRAME).expect("encodes");
         s_send.write_all(&frame_bytes).await.expect("write");
+        // Kept open, as an unauthenticated peer may do for as long as it likes.
+        (s_send, s_recv)
     };
 
     let vfs = NativeVfs::new();
@@ -1240,7 +1242,7 @@ async fn a_linkreply_first_frame_with_a_service_reaches_it() {
         Some(&service),
     );
 
-    let (_, res) = tokio::join!(sender_task, listener_task);
+    let (_held_open, res) = tokio::join!(sender_task, listener_task);
     assert!(res.is_ok(), "{:?}", res.err());
     assert!(*reached.lock().expect("not poisoned"));
 }
@@ -1354,4 +1356,47 @@ async fn an_unassigned_control_code_as_the_first_frame_is_refused() {
     assert_eq!(failure.peer, sender_id.device_id());
     assert_eq!(failure.phase, ChannelPhase::Handshake);
     assert!(matches!(failure.error, ListenerError::ProtocolViolation(_)));
+}
+
+// `expires_at` arrives in the invite, so a hostile one could name a far
+// future and hold this side's exchange open for as long as it liked.
+#[tokio::test(start_paused = true)]
+async fn an_invite_claiming_to_last_for_years_is_still_given_up_on() {
+    let alice = identity_of(&device(1));
+    let bob = identity_of(&device(2));
+    let invite = open_invite(&alice, invite_id(0x01), NOW + 10 * 365 * 24 * 3600);
+
+    let ((mut send_bob, mut recv_bob), (_send_alice, _recv_alice)) = memory_stream_pair();
+    let clock = FakeClock {
+        now: UnixTime::from_secs(NOW),
+    };
+    let rng = SeededRng::new(77);
+    let params = ReplierParams {
+        invite: &invite,
+        our_identity: &bob,
+        our_attestation_token: "bob_token".to_string(),
+        our_display_name: None,
+        authenticated_peer: alice.device_id(),
+        max_frame_size: MAX_FRAME,
+        invite_skew_secs: 60,
+    };
+
+    let started = tokio::time::Instant::now();
+    let outcome = send_link_reply(
+        &mut send_bob,
+        &mut recv_bob,
+        params,
+        &rng,
+        &clock,
+        |_req: LinkAttestationRequest| async { Ok(peer_account()) },
+        |_link: Link, _secret: LinkSecret| Ok(()),
+    )
+    .await;
+
+    assert!(matches!(outcome, Err(LinkExchangeError::InviteExpired)));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3600),
+        "waited {:?}",
+        started.elapsed()
+    );
 }

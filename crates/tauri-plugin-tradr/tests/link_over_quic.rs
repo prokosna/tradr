@@ -242,10 +242,10 @@ impl AnsweringSink {
 }
 
 impl ProposalSink for AnsweringSink {
-    fn announce(&self, _proposal: &LinkProposalDto) -> Result<(), String> {
+    fn announce(&self, proposal: &LinkProposalDto) -> Result<(), String> {
         if let Some(decision) = self.decision.lock().expect("not poisoned").take() {
             self.invites
-                .answer(decision)
+                .answer(&proposal.link_id, decision)
                 .expect("the parked decision is answerable exactly once");
         }
         Ok(())
@@ -286,7 +286,9 @@ async fn run_test() {
     );
 
     let invites = Arc::new(LinkInviteState::new());
-    invites.open(invite.clone()).expect("open invite");
+    invites
+        .open(invites.generation(), invite.clone())
+        .expect("open invite");
 
     let alice_trust = test_trust();
     let bob_trust = test_trust();
@@ -370,6 +372,8 @@ async fn run_test() {
         trust: bob_trust,
         registry: replier_registry.clone(),
         secrets: replier_secrets,
+        invites: Arc::new(LinkInviteState::new()),
+        generation: 0,
     };
 
     let candidate = Candidate::new(TransportId::new("direct-quic"), &inviter_addr.to_string())

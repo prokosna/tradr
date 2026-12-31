@@ -48,6 +48,7 @@ describe("BrokrSettings component", () => {
 			url: null,
 			last_pass: null,
 			delivered: 0,
+			refused: 0,
 			last_error: null,
 		});
 
@@ -77,12 +78,30 @@ describe("BrokrSettings component", () => {
 		});
 	});
 
+	it("says how many deliveries were dropped", async () => {
+		customHandlers["plugin:tradr|brokr_status"] = () => ({
+			configured: true,
+			url: "http://brokr.myhome.net:8080",
+			last_pass: 1727654400,
+			delivered: 0,
+			refused: 2,
+			last_error: null,
+		});
+
+		render(<BrokrSettings />);
+
+		await screen.findByText(
+			"2 deliveries couldn't be verified and were dropped.",
+		);
+	});
+
 	it("shows the address and invokes collect_brokr_now when Check now is clicked", async () => {
 		customHandlers["plugin:tradr|brokr_status"] = () => ({
 			configured: true,
 			url: "http://brokr.myhome.net:8080",
 			last_pass: 1727654400,
 			delivered: 2,
+			refused: 0,
 			last_error: null,
 		});
 
@@ -106,6 +125,7 @@ describe("BrokrSettings component", () => {
 			url: "http://brokr.myhome.net:8080",
 			last_pass: 1727654400,
 			delivered: 2,
+			refused: 0,
 			last_error: null,
 		});
 
@@ -129,6 +149,7 @@ describe("BrokrSettings component", () => {
 			url: null,
 			last_pass: null,
 			delivered: 0,
+			refused: 0,
 			last_error: null,
 		});
 
@@ -166,6 +187,7 @@ describe("BrokrSettings component", () => {
 			url: null,
 			last_pass: null,
 			delivered: 0,
+			refused: 0,
 			last_error: null,
 		});
 		customHandlers["plugin:tradr|connect_brokr_link"] = () => {
@@ -193,6 +215,7 @@ describe("BrokrSettings component", () => {
 			url: "http://brokr.myhome.net:8080",
 			last_pass: 1727654400,
 			delivered: 2,
+			refused: 0,
 			last_error: null,
 		});
 		customHandlers["plugin:tradr|brokr_link"] = () =>
@@ -245,6 +268,7 @@ describe("BrokrSettings component", () => {
 			url: "http://brokr.myhome.net:8080",
 			last_pass: 1727654400,
 			delivered: 2,
+			refused: 0,
 			last_error: null,
 		});
 		customHandlers["plugin:tradr|brokr_link"] = () =>
@@ -288,6 +312,7 @@ describe("BrokrSettings component", () => {
 			url: "http://brokr.myhome.net:8080",
 			last_pass: 1727654400,
 			delivered: 2,
+			refused: 0,
 			last_error: null,
 		});
 		customHandlers["plugin:tradr|brokr_link"] = () =>
@@ -318,6 +343,7 @@ describe("BrokrSettings component", () => {
 			url: "http://brokr.myhome.net:8080",
 			last_pass: 1727654400,
 			delivered: 2,
+			refused: 0,
 			last_error: null,
 		});
 		customHandlers["plugin:tradr|brokr_link"] = () =>
@@ -342,6 +368,7 @@ describe("BrokrSettings component", () => {
 			url: "http://brokr.myhome.net:8080",
 			last_pass: 1727654400,
 			delivered: 2,
+			refused: 0,
 			last_error: null,
 		});
 		customHandlers["plugin:tradr|brokr_link"] = () => {

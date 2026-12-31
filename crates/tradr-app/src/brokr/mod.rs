@@ -27,7 +27,7 @@ pub use http::HttpBrokrApi;
 pub use link::{BrokrLink, BrokrLinkError, stored_link};
 pub use outbox::{DeliveryStatus, OutboxError, SentDeliveries, SentRecord};
 pub use placed::{PlacedDeliveries, PlacedError};
-pub use register::register;
+pub use register::{register, registration_scope};
 pub use send::{SendContext, SendDeferredContext, SentDelivery, send_deferred};
 pub use settings::{
     BrokrSettings, JoinToken, SettingsError, clear_join_token, clear_session, clear_settings,

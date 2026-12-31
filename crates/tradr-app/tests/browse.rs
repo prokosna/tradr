@@ -10,8 +10,9 @@ use tradr_app::capabilities::LocalCapabilities;
 use tradr_app::listener::{ListenerParams, handle_incoming_channel};
 use tradr_app::peer_trust::OwnAttestation;
 use tradr_core::{
-    Candidate, Capabilities, Clock, DomainTag, KeyBinding, KeyStore, PeerExpectation, RelPath,
-    RootId, ShareId, Transport, TransportId, TrustTier, UnixTime, VersionRange,
+    BoxFuture, Candidate, Capabilities, Clock, DirEntry, DomainTag, KeyBinding, KeyStore, Metadata,
+    PeerExpectation, ReadAt, RelPath, RootId, ShareId, Transport, TransportId, TrustTier, UnixTime,
+    VersionRange, Vfs, VfsError, WriteAt,
 };
 use tradr_identity::{OsRng, SoftwareKeyStore, SystemClock};
 use tradr_integrity::BaoVerifier;
@@ -75,7 +76,7 @@ async fn list_peer_directory_succeeds_over_quic_loopback() {
     let rx_vfs_clone = server_vfs.clone();
 
     let access = Arc::new(BrowseAccess::new());
-    access.record(client_id.device_id(), true);
+    access.record(access.epoch(), client_id.device_id(), true);
 
     let server_handle = tokio::spawn(async move {
         let channel = incoming.accept().await.expect("accept channel");
@@ -198,7 +199,7 @@ async fn list_peer_nested_directory_succeeds() {
     let rx_vfs_clone = server_vfs.clone();
 
     let access = Arc::new(BrowseAccess::new());
-    access.record(client_id.device_id(), true);
+    access.record(access.epoch(), client_id.device_id(), true);
 
     let server_handle = tokio::spawn(async move {
         let channel = incoming.accept().await.expect("accept channel");
@@ -275,8 +276,16 @@ async fn list_peer_nested_directory_succeeds() {
     assert_eq!(listing.entries[0].size_bytes, 11);
 }
 
-#[tokio::test]
-async fn download_file_succeeds_over_quic_loopback() {
+struct Downloaded {
+    result: Result<(u64, RelPath), String>,
+    client_dir: tempfile::TempDir,
+}
+
+async fn download<V: Vfs + 'static>(
+    test_content: &[u8],
+    dest: &str,
+    serve_from: impl FnOnce(NativeVfs) -> V,
+) -> Downloaded {
     let server_dir = tempfile::tempdir().expect("server tempdir");
     let client_dir = tempfile::tempdir().expect("client tempdir");
 
@@ -286,16 +295,16 @@ async fn download_file_succeeds_over_quic_loopback() {
     let server_id = server_store.public_identity().expect("server id");
     let client_id = client_store.public_identity().expect("client id");
 
-    let test_content = b"Downloadable test content across browse plane!";
     std::fs::create_dir_all(server_dir.path().join("sub")).expect("create sub dir");
     std::fs::write(server_dir.path().join("sub").join("data.bin"), test_content)
         .expect("write test content");
 
-    let server_vfs = Arc::new(NativeVfs::new());
+    let server_vfs = NativeVfs::new();
     let root_server = RootId::new(10);
     server_vfs
         .register_root(root_server, server_dir.path().to_path_buf(), false)
         .expect("register server root");
+    let server_vfs = Arc::new(serve_from(server_vfs));
 
     let bind_addr: SocketAddr = "127.0.0.1:0".parse().expect("parse addr");
     let server_transport =
@@ -312,7 +321,7 @@ async fn download_file_succeeds_over_quic_loopback() {
     let rx_vfs_clone = server_vfs.clone();
 
     let access = Arc::new(BrowseAccess::new());
-    access.record(client_id.device_id(), true);
+    access.record(access.epoch(), client_id.device_id(), true);
 
     let server_handle = tokio::spawn(async move {
         let channel = incoming.accept().await.expect("accept channel");
@@ -368,7 +377,7 @@ async fn download_file_succeeds_over_quic_loopback() {
         .parse()
         .expect("share_id");
     let file_path = RelPath::new("sub/data.bin").expect("relpath");
-    let dest_rel = RelPath::new("downloads/data.bin").expect("dest relpath");
+    let dest_rel = RelPath::new(dest).expect("dest relpath");
 
     let (download_result, server_outcome) = tokio::join!(
         execute_download_file(
@@ -377,7 +386,7 @@ async fn download_file_succeeds_over_quic_loopback() {
             file_path,
             client_vfs.as_ref(),
             root_client,
-            dest_rel.clone(),
+            dest_rel,
             &client_id,
             client_store.as_ref(),
             String::new(),
@@ -387,13 +396,114 @@ async fn download_file_succeeds_over_quic_loopback() {
         server_handle,
     );
 
-    let (bytes_written, placed_at) = download_result.expect("execute_download_file");
     let (server_res, _server_chan) = server_outcome.expect("server join");
     server_res.expect("server handle channel");
+    Downloaded {
+        result: download_result,
+        client_dir,
+    }
+}
 
-    assert_eq!(bytes_written, test_content.len() as u64);
-    assert_eq!(placed_at, dest_rel);
-    let dest_file_path = client_dir.path().join("downloads").join("data.bin");
-    let downloaded_data = std::fs::read(&dest_file_path).expect("read downloaded file");
-    assert_eq!(downloaded_data, test_content);
+#[tokio::test]
+async fn download_file_succeeds_over_quic_loopback() {
+    let content = b"Downloadable test content across browse plane!";
+    let got = download(content, "downloads/data.bin", |vfs| vfs).await;
+    let (bytes, placed_at) = got.result.expect("download");
+    assert_eq!(bytes, content.len() as u64);
+    assert_eq!(placed_at.as_str(), "downloads/data.bin");
+    let on_disk = got.client_dir.path().join("downloads/data.bin");
+    assert_eq!(std::fs::read(on_disk).expect("read"), content);
+}
+
+// Serves a file that ends before the size it announced.
+struct Truncating(NativeVfs);
+
+struct FirstTenBytes(Box<dyn ReadAt>);
+
+impl ReadAt for FirstTenBytes {
+    fn read_at<'a>(
+        &'a self,
+        offset: u64,
+        buf: &'a mut [u8],
+    ) -> BoxFuture<'a, Result<usize, VfsError>> {
+        let left = 10usize.saturating_sub(offset as usize).min(buf.len());
+        self.0.read_at(offset, &mut buf[..left])
+    }
+}
+
+impl Vfs for Truncating {
+    fn list<'a>(
+        &'a self,
+        root: RootId,
+        at: &'a RelPath,
+    ) -> BoxFuture<'a, Result<Vec<DirEntry>, VfsError>> {
+        self.0.list(root, at)
+    }
+    fn stat<'a>(
+        &'a self,
+        root: RootId,
+        at: &'a RelPath,
+    ) -> BoxFuture<'a, Result<Metadata, VfsError>> {
+        self.0.stat(root, at)
+    }
+    fn open_read<'a>(
+        &'a self,
+        root: RootId,
+        at: &'a RelPath,
+    ) -> BoxFuture<'a, Result<Box<dyn ReadAt>, VfsError>> {
+        Box::pin(async move {
+            let whole = self.0.open_read(root, at).await?;
+            Ok(Box::new(FirstTenBytes(whole)) as Box<dyn ReadAt>)
+        })
+    }
+    fn create_dir<'a>(
+        &'a self,
+        root: RootId,
+        at: &'a RelPath,
+    ) -> BoxFuture<'a, Result<(), VfsError>> {
+        self.0.create_dir(root, at)
+    }
+    fn open_write<'a>(
+        &'a self,
+        root: RootId,
+        at: &'a RelPath,
+    ) -> BoxFuture<'a, Result<Box<dyn WriteAt>, VfsError>> {
+        self.0.open_write(root, at)
+    }
+    fn rename<'a>(
+        &'a self,
+        root: RootId,
+        from: &'a RelPath,
+        to: &'a RelPath,
+    ) -> BoxFuture<'a, Result<(), VfsError>> {
+        self.0.rename(root, from, to)
+    }
+    fn rename_no_replace<'a>(
+        &'a self,
+        root: RootId,
+        from: &'a RelPath,
+        to: &'a RelPath,
+    ) -> BoxFuture<'a, Result<(), VfsError>> {
+        self.0.rename_no_replace(root, from, to)
+    }
+    fn remove<'a>(&'a self, root: RootId, at: &'a RelPath) -> BoxFuture<'a, Result<(), VfsError>> {
+        self.0.remove(root, at)
+    }
+}
+
+#[tokio::test]
+async fn a_download_shorter_than_announced_is_refused_and_leaves_nothing() {
+    let content = b"Downloadable test content across browse plane!";
+    let got = download(content, "downloads/data.bin", Truncating).await;
+    let refused = got.result.expect_err("a truncated file was accepted");
+    assert!(refused.contains("10 of 46 bytes"), "{refused}");
+    assert!(!got.client_dir.path().join("downloads/data.bin").exists());
+}
+
+// The name comes from the other device, which may allow what this one must not create.
+#[tokio::test]
+async fn a_downloaded_name_is_sanitized_like_a_received_one() {
+    let got = download(b"x", "nul.txt", |vfs| vfs).await;
+    let (_, placed_at) = got.result.expect("download");
+    assert_eq!(placed_at.as_str(), "nul_.txt");
 }

@@ -23,8 +23,8 @@ use tradr_core::Rng;
 use tradr_core::{BoxFuture, Clock, DeviceId, PublicIdentity, TrustTier, UnixTime};
 use tradr_identity::hello::AttestationRequest;
 use tradr_identity::{
-    AccountId, AttestationPolicy, LinkRegistry, Platform, ProviderProfile, classify_with_profile,
-    google, oauth_client, parse_jwks, verify_id_token,
+    AccountId, AttestationError, AttestationPolicy, LinkRegistry, Platform, ProviderProfile,
+    classify_with_profile, google, oauth_client, parse_jwks, verify_id_token,
 };
 #[cfg(not(target_os = "android"))]
 use tradr_identity::{OsRng, SystemClock, attestation_nonce};
@@ -574,6 +574,10 @@ fn verify_and_classify_token(
     clock: &(dyn Clock + Sync),
 ) -> Result<(tradr_identity::VerifiedClaims, SignInOutcome), String> {
     let claims = verify_id_token(profile, keys, id_token).map_err(|e| e.to_string())?;
+    // docs/05 step 1. Peers match the issuer exactly, so any other spelling signs in to nothing.
+    if claims.iss != profile.issuer {
+        return Err(AttestationError::UnknownIssuer.to_string());
+    }
 
     // The moment this device learns which account it belongs to.
     let account = AccountId::new(&claims.iss, &claims.sub);
@@ -840,6 +844,7 @@ pub fn listener_peer_verifier(
 ) -> impl FnOnce(AttestationRequest) -> BoxFuture<'static, Result<TrustTier, String>> {
     move |req: AttestationRequest| {
         Box::pin(async move {
+            let as_of = access.epoch();
             let own_account = sign_in.own_account();
             // Read out and drop the guard before classifying: the registry must never stay locked across an await.
             let (linked_accounts, full_access_accounts) = {
@@ -864,7 +869,7 @@ pub fn listener_peer_verifier(
             );
             match tier {
                 TrustTier::SameAccount => {
-                    access.record(device, true);
+                    access.record(as_of, device, true);
                 }
                 TrustTier::Linked => {
                     let full_access_result = trust
@@ -878,10 +883,10 @@ pub fn listener_peer_verifier(
                         )
                         .await;
                     let granted = matches!(full_access_result, Ok(TrustTier::Linked));
-                    access.record(device, granted);
+                    access.record(as_of, device, granted);
                 }
                 _ => {
-                    access.record(device, false);
+                    access.record(as_of, device, false);
                 }
             }
             Ok(tier)

@@ -14,8 +14,8 @@ use tradr_vfs::NativeVfs;
 use crate::network::{self, bind_quic_dialler};
 use crate::peer_trust::{HttpsJwksFetch, PeerTrust};
 use crate::peers::{
-    PeerInfo, ResolvedPeer, connect_and_pin, drain_peer_sources, peer_info, resolve_peer,
-    select_peer_key,
+    PeerInfo, ResolvedPeer, connect_to_peer, drain_peer_sources, peer_info, pin_once_verified,
+    resolve_peer, select_peer_key,
 };
 pub use crate::send::TransferProgressPayload;
 use crate::send::{execute_send_files_with_progress, resolve_send_items};
@@ -205,16 +205,20 @@ pub async fn run_send(
         .await_peer(peer_id, &transports, DISCOVERY_WINDOW)
         .await?;
 
-    let channel = connect_and_pin(&transports, discovery.registry(), resolved).await?;
+    let (channel, pending_pin) = connect_to_peer(&transports, resolved).await?;
 
     let attestation_token = sign_in_state
         .id_token()
         .ok_or_else(|| "missing id token after sign in".to_string())?;
-    let verifier = peer_verifier(
-        peer_trust,
-        sign_in_state,
-        link_registry,
-        Arc::new(SystemClock),
+    let verifier = pin_once_verified(
+        discovery.registry(),
+        pending_pin,
+        peer_verifier(
+            peer_trust,
+            sign_in_state,
+            link_registry,
+            Arc::new(SystemClock),
+        ),
     );
     let result = execute_send_files_with_progress(
         channel.as_ref(),

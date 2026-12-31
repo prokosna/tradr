@@ -11,13 +11,13 @@ import android.provider.OpenableColumns
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
-import org.json.JSONArray
+import java.io.IOException
 import org.json.JSONObject
 
 private const val TAG = "ShareTargetActivity"
-const val EXTRA_SHARED_FILES_JSON = "com.tradr.plugin.EXTRA_SHARED_FILES_JSON"
-const val ACTION_SHARED_FILES = "com.tradr.plugin.ACTION_SHARED_FILES"
-const val EXTRA_TARGET_DEVICE = "com.tradr.plugin.EXTRA_TARGET_DEVICE"
+// Room left on the device when a stream of unknown length is being copied.
+private const val MIN_FREE_BYTES = 256L * 1024 * 1024
+private const val COPY_BUFFER_BYTES = 1024 * 1024
 
 data class SharedFileEntry(
     val name: String,
@@ -43,7 +43,35 @@ data class SharedFileEntry(
     }
 }
 
+// Shares waiting for the plugin, handed over in memory. MainActivity is exported, so any app can
+// start it with any extras: an intent there carries nothing this app acts on.
+object PendingShares {
+    private val waiting = mutableListOf<List<SharedFileEntry>>()
+
+    @Synchronized
+    fun add(files: List<SharedFileEntry>) {
+        waiting.add(files)
+    }
+
+    @Synchronized
+    fun drain(): List<List<SharedFileEntry>> {
+        val taken = waiting.toList()
+        waiting.clear()
+        return taken
+    }
+}
+
 object ShareIntentProcessor {
+    // This app can open its own files and every file:// path it may read, so a URI naming either
+    // would let another app borrow that access. Only another app's provider is read.
+    private fun isAnotherAppsContent(context: Context, uri: Uri): Boolean {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) {
+            return false
+        }
+        val authority = uri.authority?.substringAfterLast('@') ?: return false
+        return authority != context.packageName && !authority.startsWith("${context.packageName}.")
+    }
+
     fun processIntent(
         context: Context,
         contentResolver: ContentResolver,
@@ -117,7 +145,7 @@ object ShareIntentProcessor {
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Failed querying display name for $uri", e)
+                Log.w(TAG, "Failed querying display name", e)
             }
         }
         return uri.lastPathSegment ?: "shared_file"
@@ -137,13 +165,7 @@ object ShareIntentProcessor {
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Failed querying size for $uri", e)
-            }
-        }
-        if (uri.scheme == ContentResolver.SCHEME_FILE && uri.path != null) {
-            val file = File(uri.path!!)
-            if (file.exists()) {
-                return file.length()
+                Log.w(TAG, "Failed querying size", e)
             }
         }
         try {
@@ -154,7 +176,7 @@ object ShareIntentProcessor {
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed inspecting statSize for $uri", e)
+            Log.w(TAG, "Failed inspecting statSize", e)
         }
         return -1L
     }
@@ -172,7 +194,15 @@ object ShareIntentProcessor {
         return try {
             contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(destination).use { output ->
-                    input.copyTo(output)
+                    val buffer = ByteArray(COPY_BUFFER_BYTES)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (uniqueDir.usableSpace < MIN_FREE_BYTES) {
+                            throw IOException("not enough free space for a shared file")
+                        }
+                        output.write(buffer, 0, read)
+                    }
                 }
             } ?: return null
             SharedFileEntry(
@@ -183,6 +213,9 @@ object ShareIntentProcessor {
             )
         } catch (e: Exception) {
             Log.e(TAG, "Failed copying stream to cache", e)
+            if (!uniqueDir.deleteRecursively()) {
+                Log.w(TAG, "Failed deleting an incomplete shared copy")
+            }
             null
         }
     }
@@ -193,12 +226,16 @@ object ShareIntentProcessor {
         cacheDir: File,
         uri: Uri
     ): SharedFileEntry? {
+        if (!isAnotherAppsContent(context, uri)) {
+            Log.w(TAG, "Refused a shared URI that is not another app's content")
+            return null
+        }
         val filename = resolveDisplayName(contentResolver, uri)
         val size = resolveFileSize(contentResolver, uri)
         val pfd = try {
             contentResolver.openFileDescriptor(uri, "r")
         } catch (e: Exception) {
-            Log.w(TAG, "Failed opening ParcelFileDescriptor for $uri", e)
+            Log.w(TAG, "Failed opening ParcelFileDescriptor", e)
             null
         }
         if (pfd != null) {
@@ -217,7 +254,7 @@ object ShareIntentProcessor {
                     )
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Failed inspecting statSize for $uri", e)
+                Log.w(TAG, "Failed inspecting statSize", e)
             } finally {
                 // Pipes cannot seek to offsets, so unseekable descriptors are closed before falling back to cache.
                 if (!detached) {
@@ -253,49 +290,20 @@ class ShareTargetActivity : Activity() {
             intent
         )
 
-        notifyMainActivity(intent, sharedFiles)
+        if (sharedFiles.isNotEmpty()) {
+            PendingShares.add(sharedFiles)
+        }
+        openMainActivity()
     }
 
-    private fun notifyMainActivity(intent: Intent, sharedFiles: List<SharedFileEntry>) {
-        val jsonArray = JSONArray()
-        for (file in sharedFiles) {
-            jsonArray.put(file.toJson())
-        }
-        val jsonString = jsonArray.toString()
-
+    private fun openMainActivity() {
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
-            action = ACTION_SHARED_FILES
-            type = intent.type
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(EXTRA_SHARED_FILES_JSON, jsonString)
-            if (intent.hasExtra(Intent.EXTRA_TEXT)) {
-                putExtra(Intent.EXTRA_TEXT, intent.getStringExtra(Intent.EXTRA_TEXT))
-            }
-            if (intent.hasExtra(EXTRA_TARGET_DEVICE)) {
-                putExtra(EXTRA_TARGET_DEVICE, intent.getStringExtra(EXTRA_TARGET_DEVICE))
-            }
         }
-        if (launchIntent != null) {
-            startActivity(launchIntent)
-        } else {
-            try {
-                val fallbackIntent = Intent().apply {
-                    setClassName(packageName, "com.tradr.app.MainActivity")
-                    action = ACTION_SHARED_FILES
-                    type = intent.type
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    putExtra(EXTRA_SHARED_FILES_JSON, jsonString)
-                    if (intent.hasExtra(Intent.EXTRA_TEXT)) {
-                        putExtra(Intent.EXTRA_TEXT, intent.getStringExtra(Intent.EXTRA_TEXT))
-                    }
-                    if (intent.hasExtra(EXTRA_TARGET_DEVICE)) {
-                        putExtra(EXTRA_TARGET_DEVICE, intent.getStringExtra(EXTRA_TARGET_DEVICE))
-                    }
-                }
-                startActivity(fallbackIntent)
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed starting main activity", e)
-            }
+        if (launchIntent == null) {
+            Log.e(TAG, "No main activity to open")
+            return
         }
+        startActivity(launchIntent)
     }
 }
