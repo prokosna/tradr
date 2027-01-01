@@ -65,6 +65,8 @@ pub struct BrokrDeps {
     pub peer_trust_fn: PeerTrustFn,
     /// Yields the device's signed-in account if present.
     pub own_account_fn: OwnAccountFn,
+    /// Changes when a sign-in completes.
+    pub signed_in: tokio::sync::watch::Receiver<u64>,
     /// Yields the device's links and link secrets.
     pub links_fn: LinksFn,
     /// Hook called when files arrive via deferred delivery.
@@ -97,6 +99,7 @@ impl BrokrState {
                                 clock: Arc::clone(&deps.clock),
                                 trust,
                                 own_account: Arc::clone(&deps.own_account_fn),
+                                signed_in: deps.signed_in.clone(),
                                 links: Arc::clone(&deps.links_fn),
                                 on_arrival: Arc::clone(&deps.on_arrival),
                                 placed: Arc::new(PlacedDeliveries::new(&deps.app_data_dir)),
@@ -160,6 +163,7 @@ impl BrokrState {
             clock: Arc::clone(&self.deps.clock),
             trust,
             own_account: Arc::clone(&self.deps.own_account_fn),
+            signed_in: self.deps.signed_in.clone(),
             links: Arc::clone(&self.deps.links_fn),
             on_arrival: Arc::clone(&self.deps.on_arrival),
             placed: Arc::new(PlacedDeliveries::new(&self.deps.app_data_dir)),

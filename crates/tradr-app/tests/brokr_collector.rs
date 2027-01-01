@@ -480,6 +480,27 @@ async fn second_unauthorized_after_reregistering_is_error_not_loop() {
     assert_eq!(api.registrations_count(), 1);
 }
 
+async fn wait_for<F>(
+    rx: &mut tokio::sync::watch::Receiver<CollectorStatus>,
+    description: &str,
+    condition: F,
+) -> CollectorStatus
+where
+    F: Fn(&CollectorStatus) -> bool,
+{
+    let wait = async {
+        loop {
+            if condition(&rx.borrow_and_update()) {
+                return rx.borrow().clone();
+            }
+            rx.changed().await.expect("collector status channel closed");
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), wait)
+        .await
+        .unwrap_or_else(|_| panic!("timed out after 60s waiting for: {description}"))
+}
+
 #[tokio::test]
 async fn collector_runs_at_start_and_after_wake_with_paused_time() {
     tokio::time::pause();
@@ -527,6 +548,7 @@ async fn collector_runs_at_start_and_after_wake_with_paused_time() {
         clock: clock.clone(),
         trust: trust.clone(),
         own_account: own_account_fn,
+        signed_in: tokio::sync::watch::Sender::new(0).subscribe(),
         links: links_fn,
         on_arrival,
         placed,
@@ -535,27 +557,6 @@ async fn collector_runs_at_start_and_after_wake_with_paused_time() {
     let collector = Collector::new(parts);
     let mut rx = collector.subscribe();
     let run_handle = tokio::spawn(collector.clone().run());
-
-    async fn wait_for<F>(
-        rx: &mut tokio::sync::watch::Receiver<CollectorStatus>,
-        description: &str,
-        condition: F,
-    ) -> CollectorStatus
-    where
-        F: Fn(&CollectorStatus) -> bool,
-    {
-        let wait = async {
-            loop {
-                if condition(&rx.borrow_and_update()) {
-                    return rx.borrow().clone();
-                }
-                rx.changed().await.expect("collector status channel closed");
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(60), wait)
-            .await
-            .unwrap_or_else(|_| panic!("timed out after 60s waiting for: {description}"))
-    }
 
     let status = wait_for(&mut rx, "initial pass", |s| {
         s.pass_count >= 1 && s.last_pass.is_some()
@@ -603,4 +604,59 @@ async fn collector_runs_at_start_and_after_wake_with_paused_time() {
     collector.stop();
     tokio::time::advance(Duration::from_secs(300)).await;
     run_handle.await.expect("collector task cleanly finished");
+}
+
+// The kept sign-in is restored only after its keys were fetched, which is later than the
+// first pass. What waits for this device must not wait out the interval on top of that.
+#[tokio::test(start_paused = true)]
+async fn a_sign_in_completed_after_the_start_is_followed_by_a_pass() {
+    let secrets = Arc::new(MemorySecrets::default());
+    save_join_token(secrets.as_ref(), &JoinToken::new("join-secret".to_string()))
+        .expect("save join token");
+    let api = Arc::new(FakeBrokr::new());
+    let recipient = identity(2);
+    api.holding(
+        "ab01",
+        NOW,
+        sealed(1, &recipient, &[("file.txt", b"waiting")]),
+    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let placed_dir = tempfile::tempdir().expect("tempdir");
+    let vfs = Arc::new(NativeVfs::new());
+    vfs.register_root(RootId::new(1), dir.path().to_path_buf(), false)
+        .expect("register root");
+
+    let account = Arc::new(Mutex::new(None));
+    let account_now = account.clone();
+    let signed_in = tokio::sync::watch::Sender::new(0);
+    let collector = Collector::new(CollectorParts {
+        api: api.clone(),
+        secrets,
+        key_store: Arc::new(device_store(2)),
+        identity: recipient,
+        vfs,
+        root: RootId::new(1),
+        clock: Arc::new(clock_at(NOW)),
+        trust: Arc::new(test_trust()),
+        own_account: Arc::new(move || account_now.lock().expect("not poisoned").clone()),
+        signed_in: signed_in.subscribe(),
+        links: Arc::new(|| Ok(LinkView::default())),
+        on_arrival: Arc::new(|_: DeviceId, _: &[RelPath]| {}),
+        placed: Arc::new(PlacedDeliveries::new(placed_dir.path())),
+    });
+    let mut rx = collector.subscribe();
+    let running = tokio::spawn(collector.clone().run());
+    let status = wait_for(&mut rx, "the pass at start", |s| s.pass_count >= 1).await;
+    assert_eq!(status.delivered, 0);
+    assert!(status.last_error.is_some(), "nobody is signed in yet");
+
+    *account.lock().expect("not poisoned") = Some(own_account());
+    signed_in.send_modify(|count| *count += 1);
+
+    let status = wait_for(&mut rx, "the pass after the sign-in", |s| s.pass_count >= 2).await;
+    assert_eq!((status.delivered, status.last_error), (1, None));
+    assert!(dir.path().join("file.txt").exists());
+
+    collector.stop();
+    running.await.expect("collector task cleanly finished");
 }

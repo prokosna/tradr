@@ -17,6 +17,7 @@ use std::thread;
 use std::time::Duration;
 
 use serde::Serialize;
+use tokio::sync::watch;
 
 #[cfg(not(target_os = "android"))]
 use tradr_core::Rng;
@@ -120,6 +121,7 @@ struct SignedIn {
 pub struct SignInState {
     signed_in: Mutex<Option<SignedIn>>,
     in_progress: AtomicBool,
+    completed: watch::Sender<u64>,
 }
 
 /// Marks a sign-in as finished when dropped -- on the success path, on an
@@ -139,7 +141,13 @@ impl SignInState {
         Self {
             signed_in: Mutex::new(None),
             in_progress: AtomicBool::new(false),
+            completed: watch::Sender::new(0),
         }
+    }
+
+    /// Changes each time a sign-in is recorded, a restored or renewed one included.
+    pub fn completed(&self) -> watch::Receiver<u64> {
+        self.completed.subscribe()
     }
 
     /// Claims the single sign-in slot, or None if one is already running.
@@ -158,6 +166,7 @@ impl SignInState {
             id_token,
             iat,
         });
+        self.completed.send_modify(|count| *count += 1);
     }
 
     // A poisoned mutex still holds a usable value; recovering it here

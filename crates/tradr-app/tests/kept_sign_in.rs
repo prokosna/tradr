@@ -18,6 +18,7 @@ async fn resume_sign_in_accepts_a_token_issued_at_now_and_sets_the_states_id_tok
     let device = identity(1);
     let state = SignInState::empty();
     let trust = PeerTrust::new(profile(), CountingFetch::serving(&[published_key(KID)]));
+    let completed = state.completed();
     let id_token = token(KID, OWN_SUB, AUD, &device, NOW);
 
     let outcome = resume_sign_in(
@@ -32,6 +33,7 @@ async fn resume_sign_in_accepts_a_token_issued_at_now_and_sets_the_states_id_tok
 
     assert!(outcome.is_ok(), "got {outcome:?}");
     assert_eq!(state.id_token().as_deref(), Some(id_token.as_str()));
+    assert!(completed.has_changed().expect("the state is alive"));
 }
 
 #[tokio::test]

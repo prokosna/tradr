@@ -364,6 +364,7 @@ pub fn init_lifecycle<R: Runtime>(
 
     let peer_trust = peer_trust_state.peer_trust();
     let peer_trust_fn = Arc::new(move || peer_trust.clone());
+    let signed_in = sign_in_state.completed();
     let sign_in_state_for_brokr = sign_in_state.clone();
     let own_account_fn = Arc::new(move || sign_in_state_for_brokr.own_account());
     let link_registry_for_brokr = link_registry_state.registry();
@@ -397,6 +398,7 @@ pub fn init_lifecycle<R: Runtime>(
         clock: Arc::new(SystemClock),
         peer_trust_fn,
         own_account_fn,
+        signed_in,
         links_fn,
         on_arrival,
     }));
