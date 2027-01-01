@@ -3,14 +3,14 @@
 Short, current, and edited in the same PR as the change it describes. History lives in `git log` and PRs. The pre-2026-11-26 long-form record is at `git show ad37cc7:STATE.md` and `git show ad37cc7:RECORD.md`.
 
 ```yaml
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 current_milestone: M10 done
-latest_release: v0.1.8 (draft, 2026-11-28)
+latest_release: v0.1.9 (draft, 2027-01-01)
 ```
 
 ## In flight
 
-Nothing. M10 landed: resuming transfers (#384), the internal security review, and the UI in Japanese and English. None of it is in a release yet.
+Nothing. M10 landed: resuming transfers (#384), the internal security review, and the UI in Japanese and English. It is all in v0.1.9.
 
 ## Device checks
 
