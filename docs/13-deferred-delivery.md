@@ -8,7 +8,7 @@ The Brokr runs **inside the tailnet**, at home. Deliveries are held for 30 days.
 
 - A device that has been met before but is not reachable now stays in the list as "offline".
 - With a Brokr configured, tapping it with files waiting shows "It's offline -- Tradr will deliver this when it's back". The sender sees waiting, then delivered, or expired.
-- The recipient collects at start, on foreground, every 5 min, and while resident. Files arrive in Received.
+- The recipient collects as soon as it is signed in after a start, on foreground, and every 5 min while the app is resident. Files arrive in Received.
 - Without a Brokr, offline tiles are greyed and cannot be tapped.
 
 ## Trust: a compromised Brokr can delay, drop or duplicate, and nothing else

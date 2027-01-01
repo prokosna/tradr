@@ -128,6 +128,8 @@ pub struct CollectorParts<V> {
     pub trust: Arc<PeerTrust>,
     /// This device's account, `None` while it is not signed in.
     pub own_account: OwnAccountFn,
+    /// Changes when a sign-in completes, which is after the first pass at a normal start.
+    pub signed_in: watch::Receiver<u64>,
     /// This device's Links, or why they cannot be read.
     pub links: LinksFn,
     /// Called with the sender and the placed paths once a delivery is complete.
@@ -157,7 +159,7 @@ struct Shared {
     status_tx: watch::Sender<CollectorStatus>,
 }
 
-/// Collects Deferred Deliveries at start, on `wake()` and every five minutes.
+/// Collects Deferred Deliveries at start, once signed in, on `wake()` and every five minutes.
 pub struct Collector<V> {
     parts: Arc<CollectorParts<V>>,
     shared: Arc<Shared>,
@@ -207,7 +209,10 @@ impl<V: Vfs + 'static> Collector<V> {
 
     /// Runs passes until `stop()`.
     pub async fn run(self) {
+        let mut signed_in = self.parts.signed_in.clone();
         loop {
+            // Seen before the pass reads the account, so a sign-in during it is not missed.
+            signed_in.mark_unchanged();
             let mut report = CollectReport::default();
             let outcome = self.pass(&mut report).await;
             self.record(report, outcome);
@@ -215,6 +220,7 @@ impl<V: Vfs + 'static> Collector<V> {
                 biased;
                 () = self.shared.stop.notified() => return,
                 () = self.shared.wake.notified() => {}
+                Ok(()) = signed_in.changed() => {}
                 () = tokio::time::sleep(PASS_INTERVAL) => {}
             }
         }
